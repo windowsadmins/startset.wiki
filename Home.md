@@ -11,14 +11,14 @@ the ignored-user list, overrides and checksums. Payloads can be `.ps1`, `.cmd`, 
 
 The important design difference from outset: on Windows a service lives in session 0, so a
 "login" payload that runs as SYSTEM cannot touch the signed-in user's registry hive or desktop.
-StartSet therefore launches user-context payloads into the console session with
-`CreateProcessAsUser`, and if it cannot get there it records the payload as **Deferred** rather
+StartSet therefore launches user-context payloads into the session that signed in with
+`CreateProcessAsUser` (on-demand runs use the physical console), and if it cannot get there it records the payload as **Deferred** rather
 than reporting a success it did not achieve. See [Windows Session Model](Windows-Session-Model).
 
 ## Quick start
 
 Download `startset-x64.zip` from the [releases page](https://github.com/windowsadmins/startset/releases),
-extract both executables to `C:\Program Files\StartSet`, then register and start the service from
+extract the whole zip (CLI, service and Managed State Keeper) to `C:\Program Files\StartSet`, then register and start the service from
 an elevated prompt.
 
 ```powershell
@@ -33,10 +33,12 @@ sign out and back in:
 Copy-Item .\Set-Wallpaper.ps1 'C:\ProgramData\ManagedState\login-every\'
 ```
 
-Or run the same payload type immediately without waiting for a logon event:
+Or run the login payloads immediately, through the service, without waiting for a logon event.
+Running them with the CLI would defer them, because only the service can launch into a user's
+session.
 
 ```powershell
-& 'C:\Program Files\StartSet\managedstatekeeper.exe' process login-every
+New-Item -ItemType File 'C:\ProgramData\ManagedState\triggers\.startset.login' -Force
 ```
 
 List what is staged and which run-once payloads have already fired:
@@ -54,9 +56,9 @@ fleet deployment — see [Installation](Installation).
 |---|---|
 | Binaries | `C:\Program Files\StartSet` |
 | Payload directories, config, state | `C:\ProgramData\ManagedState` |
-| Configuration | `C:\ProgramData\ManagedState\Config.yaml` |
+| Configuration | `HKLM\SOFTWARE\Policies\StartSet`, `HKLM\SOFTWARE\StartSet\Settings`, legacy `C:\ProgramData\ManagedState\Config.yaml` |
 | Run-once ledgers | `C:\ProgramData\ManagedState\share\runonce-*.json` |
-| Session logs | `C:\ProgramData\ManagedState\logs\YYYY-MM-DD\HHMM\` |
+| Session logs | `C:\ProgramData\ManagedState\logs\YYYY-MM-DD\HHMM-<runtype>\` |
 | Machine-readable reports | `C:\ProgramData\ManagedState\reports\` |
 
 ## Contents
@@ -65,7 +67,7 @@ fleet deployment — see [Installation](Installation).
 |---|---|
 | [Installation](Installation) | Supported platforms, MSI/nupkg/zip/source, verification, uninstall |
 | [Payload Directories](Payload-Directories) | Every payload type, its directory, context, elevation and once-semantics |
-| [Configuration](Configuration) | Every `Config.yaml` key, defaults, and a complete worked example |
+| [Configuration](Configuration) | Policy, machine settings and `Config.yaml` keys, script signing, Managed State Keeper |
 | [CLI Reference](CLI-Reference) | Every command, flag, argument and exit code |
 | [Architecture](Architecture) | Service workers, execution engine, processors, ordering |
 | [Windows Session Model](Windows-Session-Model) | Logon types that fire payloads, session 0, HKCU, deferral |

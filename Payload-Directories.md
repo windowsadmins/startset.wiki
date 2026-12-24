@@ -10,14 +10,14 @@ one becomes a payload; there is no manifest, no registration and no ordering fil
 | `boot-once` | `BootOnce` | Service account (`LocalSystem`) | yes | yes | yes, on success |
 | `boot-every` | `BootEvery` | Service account (`LocalSystem`) | yes | no | no |
 | `login-window` | `LoginWindow` | Service account (`LocalSystem`) | yes | no | no |
-| `login-once` | `LoginOnce` | Console user | no | yes, per user | no |
-| `login-every` | `LoginEvery` | Console user | no | no | no |
+| `login-once` | `LoginOnce` | Signed-in user | no | yes, per user | no |
+| `login-every` | `LoginEvery` | Signed-in user | no | no | no |
 | `login-privileged-once` | `LoginPrivilegedOnce` | Service account (`LocalSystem`) | yes | yes, **per machine** | no |
 | `login-privileged-every` | `LoginPrivilegedEvery` | Service account (`LocalSystem`) | yes | no | no |
-| `on-demand` | `OnDemand` | Console user | no | no | no |
+| `on-demand` | `OnDemand` | Signed-in user | no | no | no |
 | `on-demand-privileged` | `OnDemandPrivileged` | Service account (`LocalSystem`) | yes | no | no |
 
-"Runs as console user" means StartSet impersonates the interactive session — see
+"Runs as signed-in user" means StartSet launches the payload into that user's desktop session — see
 [Windows Session Model](Windows-Session-Model). Everything else runs in the service's own
 `LocalSystem` context in session 0 (or, when you invoke the CLI by hand, in whatever context you
 invoked it from).
@@ -36,7 +36,9 @@ differs from outset — see [Coming From Outset](Coming-From-Outset).
 | `share\runonce-system.json` | Run-once ledger for system-context once payloads |
 | `share\runonce-<username>.json` | Run-once ledger for one user's `login-once` payloads |
 | `share\checksums.yaml` | Recorded SHA256 checksums, used when `checksum_validation` is on |
-| `Config.yaml` | Configuration — see [Configuration](Configuration) |
+| `Config.yaml` | Legacy configuration, read only — see [Configuration](Configuration) |
+| `triggers\` | Trigger files; the only folder standard users can create files in |
+| `quarantine\<timestamp>\` | Files moved aside when the service first locked an open folder |
 | `logs\` | Day-nested session logs — see [Logging and Reporting](Logging-and-Reporting) |
 | `logs\installs\` | Verbose `msiexec /l*v` logs from `.msi` payloads |
 | `reports\` | Machine-readable `sessions.json`, `events.json`, `items.json`, `run.log` |
@@ -96,35 +98,43 @@ running a payload, and records it afterwards:
 
 ## Permissions
 
-Payloads in an elevated directory (`boot-*`, `login-window`, `login-privileged-*`,
-`on-demand-privileged`) are permission-checked before execution. The file's **owner** must be one
-of:
+The installer and the service make `C:\ProgramData\ManagedState` writable only by Administrators and
+SYSTEM, with read access for Users and no inheritance from `ProgramData`. The exception is
+`triggers\`, where Users can also create files.
 
-| Owner | SID |
-|---|---|
-| `SYSTEM` | `S-1-5-18` |
-| The built-in Administrator account | any SID ending `-500` |
-| `Administrators` | `S-1-5-32-544` |
-| `TrustedInstaller` and other service SIDs | any SID starting `S-1-5-80-` |
+Every payload, in every directory, is checked before it runs:
 
-A file owned by anyone else is skipped with `Permission validation failed`, which is what stops a
-standard user from dropping a script into `boot-every` and getting SYSTEM execution. Payloads in
-user-context directories are only checked for readability.
+- each folder from the file up to the data root is writable only by Administrators, SYSTEM or
+  TrustedInstaller;
+- so is the file itself;
+- and none of them is a link.
 
-Ownership, not ACLs, is the test — copying a script into place as an administrator normally
-satisfies it, but a file extracted from an archive by a standard user will not.
+Otherwise the payload is skipped, and the log says
+`Not run: ... Payloads must be writable only by Administrators and SYSTEM`. Files owned by an
+individual account are given to Administrators automatically. To see who can write a file:
+
+```powershell
+icacls 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1'
+```
+
+The first time the service locks a folder that was open before, it moves any file in it that is not
+owned by an administrator to `quarantine\<timestamp>\` and logs it. Nothing is deleted.
 
 ## Trigger files
 
-Four sentinel files at the root of `C:\ProgramData\ManagedState` ask the running service to do
-something. The service's `FileSystemWatcher` matches `.startset.*` and acts on creation, then
-deletes the file.
+Five sentinel files ask the running service to do something. The service watches the root of
+`C:\ProgramData\ManagedState` and its `triggers\` folder for `.startset.*`, acts on creation, then
+deletes the file. A standard user can create files only in `triggers\`, where only
+`.startset.ondemand` and `.startset.login` are honoured. The others run payloads as SYSTEM or change
+what the service does, so they are honoured only in the root; one in `triggers\` is deleted and
+logged.
 
 | File | Effect |
 |---|---|
 | `.startset.ondemand` | Run `on-demand` payloads |
+| `.startset.login` | Run `login-once` and `login-every` payloads now, in the signed-in user's session |
 | `.startset.ondemand-privileged` | Run `on-demand-privileged` payloads |
-| `.startset.login-privileged` | Allow `login-privileged-once` payloads to run at the next logon |
+| `.startset.login-privileged` | Run `login-privileged-once` and `login-privileged-every` payloads now, as SYSTEM |
 | `.startset.cleanup` | Delete the trigger files |
 
 Content is irrelevant; existence is the signal.

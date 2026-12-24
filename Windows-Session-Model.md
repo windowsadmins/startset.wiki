@@ -27,9 +27,9 @@ That last one is the dangerous case, because it reports success. This is why Sta
 
 | Payload type | Context |
 |---|---|
-| `login-once` | Console user |
-| `login-every` | Console user |
-| `on-demand` | Console user |
+| `login-once` | Signed-in user |
+| `login-every` | Signed-in user |
+| `on-demand` | Signed-in user |
 | `boot-once`, `boot-every`, `login-window` | Service context (`LocalSystem`, session 0) |
 | `login-privileged-once`, `login-privileged-every`, `on-demand-privileged` | Service context (`LocalSystem`, session 0) |
 
@@ -43,7 +43,8 @@ so an `.msi` dropped into `login-every` installs as SYSTEM.
 
 `UserSessionLauncher` performs the standard service-to-session sequence:
 
-1. `WTSGetActiveConsoleSessionId` to find the interactive console session.
+1. Select the session: the desktop session that signed in (Remote Desktop included), or the physical
+   console (`WTSGetActiveConsoleSessionId`) for runs with no sign-in behind them, such as on-demand.
 2. `WTSQueryUserToken` to borrow the signed-in user's token.
 3. `DuplicateTokenEx` to a primary token.
 4. `CreateEnvironmentBlock` so the child inherits the user's `USERPROFILE`, `APPDATA` and
@@ -54,30 +55,27 @@ so an `.msi` dropped into `login-every` installs as SYSTEM.
 
 Note the consequences of this design:
 
-- Only the **active console session** is targeted. On a machine with several signed-in sessions,
-  the payload goes to the console one.
+- A payload never moves to another session. If the target session cannot be reached it is deferred,
+  not run in someone else's.
 - The launched process is not elevated. It carries the user's own token, so a user-context payload
   gets exactly the privileges that user has.
 - Output is captured, so `Write-Host` from a login script still reaches `startset.log`.
+- Before each user-context payload StartSet waits for Explorer in that session (up to
+  `shell_ready_timeout`, then `shell_settle_delay`), and runs the payload anyway on timeout.
 
 ## The token race, and the 60-second wait
 
-At sign-in the session exists before a user token is available for it, and StartSet's login
-trigger fires inside that window. A single attempt at the moment of logon samples a race at its
-worst point.
+At sign-in the session exists before a user token is available for it. So StartSet polls once a
+second for up to **60 seconds** waiting for a token.
 
-So `TryGetConsoleUserToken` polls once a second for up to **60 seconds** waiting for a token. Once
-the token appears, every later payload in the same run gets it on the first attempt.
-
-If the full 60 seconds elapses with no token, the process sets a memo: subsequent payloads in the
-**same run** each make one attempt but do not wait again. Without that, a dozen payloads on a
-machine where impersonation is genuinely unavailable would each block for a minute and turn a
-one-minute wait into a quarter-hour of login. The memo is static and lives exactly as long as the
-process.
+If the full 60 seconds elapses with no token, the process sets a memo for that session: later
+payloads for it each make one attempt but do not wait again. Without that, a dozen payloads on a
+machine where impersonation is genuinely unavailable would each block for a minute. A successful
+token request clears the memo, and it lasts no longer than the process.
 
 ## Deferral
 
-If the console user's session cannot be reached, the payload is recorded as `Deferred`:
+If the target user's session cannot be reached, the payload is recorded as `Deferred`:
 
 - It **did not run**. Nothing was executed in any context.
 - It is neither `Success` nor `Failed`. It did not fail — it never started — and calling it a
@@ -92,11 +90,11 @@ If the console user's session cannot be reached, the payload is recorded as `Def
 The log carries both a per-payload warning and a run-level one:
 
 ```text
-Deferred Set-Wallpaper.ps1: could not reach the console user's session (WTSQueryUserToken failed for session 1: ...). The script did NOT run.
+Deferred Set-Wallpaper.ps1: could not reach the target user's session (WTSQueryUserToken failed for session 1: ...). The script did NOT run. It is user-context, so running it as SYSTEM would not have applied it either.
 ```
 
 ```text
-1 payload(s) did not run because the console user's session could not be reached. Their settings have NOT been applied.
+1 payload(s) did not run because the target user's session could not be reached. Their settings have NOT been applied.
 ```
 
 Grep for `Deferred` when a user reports that their settings did not apply.
@@ -126,7 +124,10 @@ unlocks; they run on sign-in.
 
 ## Accounts that never fire payloads
 
-Filtered before anything is dispatched:
+A logon event also has to be a real desktop sign-in: logons in session 0, `runas` and elevation
+logons by another account, and repeat logon events for a sign-in already handled are ignored.
+
+These accounts are filtered before anything is dispatched:
 
 | Pattern | Why |
 |---|---|
@@ -156,11 +157,9 @@ have a privileged payload compute and stage the data somewhere world-readable (f
 
 ## Testing a user-context payload
 
-`managedstatekeeper process login-every` run from an **interactive elevated shell** launches into
-the console session correctly, because the console user's token is obtainable. Run over a remote
-shell (SSH, PsExec, a scheduled task with no interactive session) the same command may find no
-console session and defer every payload — which looks like a bug and is the mechanism doing its
-job.
+User-context payloads run only through the service. `managedstatekeeper process login-every` from a
+user or elevated shell cannot obtain the user's token: after up to 60 seconds it defers every
+payload. Only a CLI running as `LocalSystem` can launch them.
 
 To test what the service will actually do, drive the service:
 
@@ -170,6 +169,10 @@ Restart-Service StartSet
 
 ```powershell
 New-Item -ItemType File 'C:\ProgramData\ManagedState\.startset.ondemand' -Force
+```
+
+```powershell
+New-Item -ItemType File 'C:\ProgramData\ManagedState\.startset.login' -Force
 ```
 
 Then sign out and back in for the login path, and read the session log.

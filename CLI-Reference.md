@@ -17,13 +17,11 @@ managedstatekeeper <command> [arguments] [options]
 | Option | Alias | Effect |
 |---|---|---|
 | `--version` | `-V` | Print the version as `Major.MM.DD.HHMM` and exit. Only honoured when it is the **sole** argument |
-| `--verbose` | `-v` | Registered as a global option |
-| `--debug` | `-d` | Registered as a global option |
+| `--verbose` | `-v` | Log this run at Debug level |
+| `--debug` | `-d` | Log this run at Debug level |
 | `--help` | `-h`, `-?` | Command help, from System.CommandLine |
 
-`--verbose` and `--debug` are declared but the log level is determined from `Config.yaml` alone —
-logging is initialised before the command line is parsed and no handler reads these options. To
-raise verbosity for a CLI run, set `log_level: debug` in `Config.yaml`. See
+`--verbose` and `--debug` raise that run to Debug unless `log_level` is set, which still wins. See
 [Configuration](Configuration).
 
 ## Payload type tokens
@@ -50,11 +48,12 @@ Anything else prints `Unknown payload type` and exits 1.
 
 ### `boot`
 
-Runs `boot-once` then `boot-every`, with no username, waiting for the network unless told not to.
+Runs `boot-once` then `boot-every`, with no username. It waits for the network unless `--skip-network`
+is given, whatever `wait_for_network` says.
 
 | Option | Alias | Effect |
 |---|---|---|
-| `--skip-network` | — | Skip the network wait regardless of `wait_for_network` |
+| `--skip-network` | — | Skip the network wait |
 
 ```powershell
 managedstatekeeper boot --skip-network
@@ -63,6 +62,10 @@ managedstatekeeper boot --skip-network
 ### `login`
 
 Runs `login-once` then `login-every` for a user. No network wait.
+
+These are user-context payloads, which only `LocalSystem` can launch into a user's session. Run from
+any other account, even an elevated one, they wait up to 60 seconds and are deferred. To run them
+through the service instead, create a `.startset.login` trigger file.
 
 | Option | Alias | Default | Effect |
 |---|---|---|---|
@@ -92,7 +95,10 @@ managedstatekeeper login-privileged
 
 ### `on-demand`
 
-Runs `on-demand` payloads as the current user.
+Runs `on-demand` payloads. Like `login`, this can launch them only when it runs as `LocalSystem`;
+otherwise they are deferred. To run them in your own session, create a `.startset.ondemand` trigger
+file or use the Run tab in Managed State Keeper. `--privileged` runs in the calling context, so it
+needs an elevated shell.
 
 | Option | Alias | Effect |
 |---|---|---|
@@ -115,13 +121,15 @@ Runs exactly one payload type. This is the command to reach for when reproducing
 The network wait only applies to `boot-once` here; every other type is processed without waiting
 regardless of the flag.
 
+`login-once`, `login-every` and `on-demand` are deferred unless the command runs as `LocalSystem`.
+
 ```powershell
-managedstatekeeper process login-every --user jsmith
+managedstatekeeper process boot-every
 ```
 
 ### `cleanup`
 
-Deletes the four trigger files.
+Deletes the five trigger files, in the data root and in `triggers\`.
 
 | Option | Alias | Effect |
 |---|---|---|
@@ -197,8 +205,9 @@ managedstatekeeper list --json
 
 ## Ignored users
 
-Manage the `ignored_users` list in `Config.yaml`. All three write through the preferences
-serializer.
+Manage the `ignored_users` list. The add and remove commands write `IgnoredUsers` to
+`HKLM\SOFTWARE\StartSet\Settings`, never to `Config.yaml`. They need an elevated shell, and they
+fail if policy manages the setting.
 
 | Command | Arguments | Notes |
 |---|---|---|
@@ -217,7 +226,8 @@ managedstatekeeper remove-ignored-user kioskuser
 ## Overrides
 
 Manage the `overrides` list — payloads that re-run even when the run-once ledger says they have
-already run.
+already run. The add and remove commands write `Overrides` to `HKLM\SOFTWARE\StartSet\Settings`
+(elevated shell required) and cannot change a value set by policy.
 
 | Command | Arguments / options | Notes |
 |---|---|---|
@@ -250,6 +260,9 @@ managedstatekeeper remove-override Set-DefaultAppAssociations.ps1 --clear-runonc
 | `--record` | `-r` | Write the checksum(s) into `share\checksums.yaml` |
 | `--comment` | `-c` | Comment stored with the recorded entry |
 
+Always pass a full path with `--record`. The path is stored exactly as typed, so an entry recorded
+from a relative path is never enforced.
+
 With a path, prints `<sha256>  <filename>`. With `all`, walks every payload directory, filters to
 `allowed_extensions`, and prints `<sha256>  <fullpath>` per file with `#`-prefixed header and
 total lines.
@@ -262,8 +275,22 @@ managedstatekeeper checksum "C:\ProgramData\ManagedState\boot-every\Configure-Fi
 managedstatekeeper checksum all --record --comment "Baseline for spring image"
 ```
 
-Recording checksums does nothing on its own — set `checksum_validation: true` in `Config.yaml` to
-have them enforced.
+Recording checksums does nothing on its own — turn on `checksum_validation` to have them enforced.
+
+## Signing
+
+These three commands work only on the files you name and open no session log. See
+[Script signing](Configuration#script-signing).
+
+| Command | Arguments / options | Notes |
+|---|---|---|
+| `sign` | one or more `.ps1`, `.cmd` or `.bat` files; `--key-env <name>` or `--key-file <path>` | Embeds a signature in place. The private key is read from `STARTSET_SIGNING_KEY` unless another source is given |
+| `verify` | one or more files; `--public-key <base64>` | Checks against the given key, or the `ManifestSigningKey` policy value. Exits 1 if any file fails |
+| `generate-keypair` | — | Prints a new base64 Ed25519 public and private key |
+
+```powershell
+managedstatekeeper sign .\Map-DepartmentDrives.ps1
+```
 
 ## Exit codes
 
@@ -272,9 +299,9 @@ have them enforced.
 | `0` | Success |
 | `1` | A payload failed, an argument was invalid, an operation errored, or an unhandled exception was caught |
 
-Only `ExecutionStatus.Failed` — a payload that ran and returned non-zero — feeds the non-zero exit
-code from an execution command. A payload that **timed out**, was **deferred** because the user
-session could not be reached, was skipped for a failed permission or checksum check, or had an
+Only a payload that failed (ran and returned non-zero) or was refused (signature) feeds the
+non-zero exit code from an execution command. A payload that **timed out**, was **deferred** because the user
+session could not be reached, was skipped for a failed file-permission or checksum check, or had an
 unsupported extension, does not raise the exit code. Do not use the exit code as your only health
 signal; read `reports\items.json`, which distinguishes these. See
 [Logging and Reporting](Logging-and-Reporting).
@@ -289,14 +316,15 @@ Re-run a login-once payload for one user without editing it:
 managedstatekeeper remove-override Set-Wallpaper.ps1 --clear-runonce --user jsmith
 ```
 
-Trigger on-demand payloads through the service rather than the CLI, so they run in the console
-user's session:
+Trigger on-demand payloads through the service rather than the CLI, so they run in the signed-in
+user's session. A standard user creates the same file name in `triggers\` instead:
 
 ```powershell
 New-Item -ItemType File 'C:\ProgramData\ManagedState\.startset.ondemand' -Force
 ```
 
-Arm `login-privileged-once` for the next logon:
+Run the `login-privileged-once` and `login-privileged-every` payloads now, as SYSTEM. This file is
+honoured only in the data root:
 
 ```powershell
 New-Item -ItemType File 'C:\ProgramData\ManagedState\.startset.login-privileged' -Force

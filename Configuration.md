@@ -1,19 +1,35 @@
 # Configuration
 
-StartSet reads a single YAML file:
+Each setting is read from the first of these that sets it:
 
-```text
-C:\ProgramData\ManagedState\Config.yaml
+1. A command-line flag for this run (`--verbose`, `--debug`).
+2. Policy: `HKLM\SOFTWARE\Policies\StartSet`, for Group Policy or MDM.
+3. Machine settings: `HKLM\SOFTWARE\StartSet\Settings`, written by the ignored-user and override
+   commands and by Managed State Keeper.
+4. The legacy file `C:\ProgramData\ManagedState\Config.yaml`.
+5. The built-in default.
+
+Environment variables are not a source. `Config.yaml` is ignored if a non-administrator can write
+it. A missing or unparseable file is not an error.
+
+In the registry the value name is the setting's name without underscores (`WaitForNetwork`,
+`NetworkTimeout`, `LogLevel` and so on), and the `Config.yaml` key name is accepted as an alias. Use
+`REG_DWORD` for booleans and numbers and `REG_MULTI_SZ` for lists. One name differs:
+`IgnoreNetworkFailure` in the registry is `ignored_network_failure` in YAML.
+
+To set a value by policy from an elevated shell:
+
+```powershell
+New-Item -Path 'HKLM:\SOFTWARE\Policies\StartSet' -Force | Out-Null
+Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\StartSet' -Name NetworkTimeout -Value 60 -Type DWord
 ```
 
-This is the equivalent of outset's `com.github.outset` preference domain. There is no registry
-configuration, no environment-variable configuration and no MDM-delivered preference channel —
-the file is the whole surface. If it is absent or unparseable, StartSet uses defaults and logs the
-fact; it does not fail.
+The repository ships an administrative template, `resources\StartSet.admx` with
+`resources\en-US\StartSet.adml`, for Group Policy or Intune (imported administrative templates).
 
-Keys are snake_case. Unknown keys are ignored silently (`IgnoreUnmatchedProperties`), so a typo
-does not error — it just does nothing. Check `Loaded preferences from …` in the session log and
-confirm the behaviour you expect actually changed.
+Keys in `Config.yaml` are snake_case. Unknown keys are ignored silently, so a typo does not error —
+it just does nothing. Check the effective value in the Prefs tab of Managed State Keeper or in the
+registry keys above.
 
 ## Keys
 
@@ -27,7 +43,13 @@ confirm the behaviour you expect actually changed.
 | `log_level` | string | unset | Explicit level; overrides `verbose`/`debug` |
 | `checksum_validation` | bool | `false` | Validate payloads against `share\checksums.yaml` before running |
 | `allowed_extensions` | list | `.ps1 .cmd .bat .exe .msi .msix` | Which files in a payload directory count as payloads |
-| `script_timeout` | int (seconds) | `3600` | Per-payload timeout; the process tree is killed on expiry |
+| `script_timeout` | int (seconds) | `3600` | Per-payload timeout for service-context payloads; the process tree is killed on expiry |
+| `login_script_timeout` | int (seconds) | `120` | Per-payload timeout for `login-once`, `login-every` and `on-demand`; in a user session only the top process is terminated |
+| `login_batch_budget` | int (seconds) | `300` | Total time for one of those directories; payloads not started when it is spent are deferred |
+| `shell_ready_timeout` | int (seconds) | `180` | How long to wait for Explorer before running login payloads anyway |
+| `shell_settle_delay` | int (seconds) | `10` | How long Explorer must have been running before payloads start |
+| `logon_catch_up_grace` | int (seconds) | `20` | How long the service waits after start-up for a logon event before running login payloads for the signed-in console user |
+| `manifest_signing_key` | string | unset | Policy only. Require signed scripts; see [Script signing](#script-signing) |
 | `parallel_execution` | bool | `false` | **Not implemented.** Setting it logs a warning; execution stays sequential |
 | `login_delay` | int (seconds) | `0` | Pause after a logon event before running login payloads |
 | `log_script_output` | bool | `true` | Fold payload stdout/stderr into the session log |
@@ -64,13 +86,15 @@ with `UnsupportedType`, so this list cannot be used to add support for new file 
 
 ### `ignored_users`
 
-Matched case-insensitively against the username passed into the engine — the `TargetUserName`
-from the logon event, or the `--user` value, or `Environment.UserName`. This is the bare account
-name, not `DOMAIN\user`. The check short-circuits the entire run for that user: nothing in
+Matched case-insensitively, as an exact string, against the username passed into the engine — the
+`TargetUserName` from the logon event, or the `--user` value, or `Environment.UserName`. Use the
+name as the logon event records it, without a domain prefix; for Entra ID accounts that is the UPN.
+The start-up catch-up uses the session's short user name instead, so list both forms for such an
+account. The check short-circuits the entire run for that user: nothing in
 `login-once`, `login-every` or the privileged login directories executes.
 
-`add-ignored-user` lowercases what you give it before storing. Use it rather than editing the file
-by hand — it writes the file back through the same serializer.
+`add-ignored-user` lowercases what you give it and stores the list in
+`HKLM\SOFTWARE\StartSet\Settings`.
 
 ### `overrides`
 
@@ -126,22 +150,62 @@ debug: false
 
 ## Reloading
 
-The CLI loads the file once at start-up. The service loads it once at start-up too — the
-preferences service can watch the file and raise a change event, but the service host does not
-enable that watcher, so **edits do not take effect in the running service**. Restart it:
+The CLI reads settings at start-up. The service reads them at start-up and again on every logon and
+every trigger file, so login and trigger runs pick up changes immediately. Restart the service for
+changes to boot behaviour, the log level or `logon_catch_up_grace`:
 
 ```powershell
 Restart-Service StartSet
 ```
 
-Commands that write configuration (`add-ignored-user`, `remove-ignored-user`, `add-override`,
-`remove-override`) rewrite the whole file through the YAML serializer. Comments and key ordering
-in a hand-written file are not preserved across such a write.
+Commands that write settings (`add-ignored-user`, `remove-ignored-user`, `add-override`,
+`remove-override`) write to `HKLM\SOFTWARE\StartSet\Settings` and leave `Config.yaml` untouched.
+They need an elevated shell and cannot change a value set by policy.
+
+## Script signing
+
+Setting `ManifestSigningKey` under `HKLM\SOFTWARE\Policies\StartSet` to a base64 Ed25519 public key
+(the raw 32 bytes) makes StartSet run only scripts that carry a valid signature. The setting is read
+from policy only; a value from anywhere else is ignored.
+
+While it is set, these are refused and reported as `Error` in `items.json`:
+
+- a script with no signature, or one changed after signing (line endings included);
+- an `.exe`, `.msi` or `.msix`, which cannot carry a signature;
+- every payload, if the policy value is not a valid key.
+
+The signature is one line in the script, `# ed25519: <base64>` in a `.ps1` or `REM ed25519: <base64>`
+in a `.cmd` or `.bat`. Keep the private key out of source control, and sign after the last edit.
+Create a key pair:
+
+```powershell
+managedstatekeeper generate-keypair
+```
+
+With the private key in the `STARTSET_SIGNING_KEY` environment variable, sign a script:
+
+```powershell
+managedstatekeeper sign .\Map-DepartmentDrives.ps1
+```
+
+See [CLI Reference](CLI-Reference) for `verify` and the other key options.
+
+## Managed State Keeper
+
+`Managed State Keeper.exe` is the graphical companion, installed beside the CLI with a Start Menu
+shortcut by the packaged installer. It runs unelevated and has three tabs:
+
+- **Prefs** shows each setting's effective value and where it came from. Values set by policy are
+  grayed out. Saving writes to `HKLM\SOFTWARE\StartSet\Settings` and asks for administrator
+  approval.
+- **Run** starts an on-demand run through the service, or a privileged on-demand or
+  login-privileged run after elevation.
+- **Logs** shows past sessions.
 
 ## Checksum file format
 
-`share\checksums.yaml` is written by the checksum commands. Entries are keyed by the full path of
-the payload at the time it was recorded.
+`share\checksums.yaml` is written by the checksum commands. Entries are keyed by the path of the
+payload exactly as it was given when recorded, so always pass a full path to `checksum --record`.
 
 ```yaml
 version: 1

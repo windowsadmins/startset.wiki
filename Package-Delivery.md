@@ -14,7 +14,7 @@ payload up, and documents the packaging convention this repository itself uses.
 |---|---|
 | The file lands **directly in** the payload directory | Discovery is top level only; subdirectories are never walked |
 | The extension is in `allowed_extensions` | `.ps1 .cmd .bat .exe .msi .msix` by default; anything else is ignored silently |
-| For an elevated directory, the file's **owner** is SYSTEM / Administrator / Administrators / a service SID | Ownership check; otherwise the payload is skipped with `Permission validation failed` |
+| Only Administrators and SYSTEM can write the file and the folders above it, and none of them is a link | Checked for every payload type; otherwise the payload is skipped with `Not run: ...` |
 | The filename sorts where you want it to run | Case-insensitive alphabetical within the directory |
 | The filename is stable | The run-once ledger keys on the lowercased filename; renaming a `*-once` payload makes it run again |
 
@@ -134,24 +134,25 @@ and are aged out with the same 30-day retention as everything else.
 
 ## Delivering via Intune
 
-`build.ps1 -IntuneWin` wraps the MSI (or, failing that, the binaries) with `IntuneWinAppUtil.exe`
-into a `.intunewin`. The same wrapping approach works for a payload package. Nothing in StartSet
-reads Intune state; from its point of view the file either appeared in the directory or it did not.
+`build.ps1 -IntuneWin` builds StartSet's own `.intunewin` with `cimipkg`, wrapping the MSI. A payload
+package can be delivered through Intune the same way. Nothing in StartSet reads Intune state; from
+its point of view the file either appeared in the directory or it did not.
 
-## Ownership after delivery
+## Permissions after delivery
 
-For elevated payload directories, remember the ownership check. Files laid down by an installer
-running as SYSTEM are owned by SYSTEM or Administrators and pass. Files copied in by a standard
-user, or extracted from an archive by one, are owned by that user and are skipped. If a payload is
-being skipped for `Permission validation failed`, check the owner:
-
-```powershell
-Get-Acl 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1' | Select-Object Owner
-```
+Every payload directory, user-context ones included, requires that only Administrators and SYSTEM
+can write the file and each folder up to `C:\ProgramData\ManagedState`. A file laid down by an
+installer or an elevated copy normally inherits that from the locked data folder. Files owned by an
+individual account are given to Administrators automatically. If a payload is skipped with
+`Payloads must be writable only by Administrators and SYSTEM`, check who can write it:
 
 ```powershell
-icacls 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1' /setowner "SYSTEM"
+icacls 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1'
 ```
+
+The first time the service locks a folder that was open to standard users, files in it that are not
+owned by an administrator are moved to `C:\ProgramData\ManagedState\quarantine\<timestamp>\`.
+Nothing is deleted.
 
 ## Updating a payload that has already run
 

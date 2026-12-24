@@ -12,8 +12,9 @@ session directory on disk, and a set of aggregated reports for monitoring tools 
 
 There is no Serilog file sink. File logging is entirely the session logger's job.
 
-The level comes from `Config.yaml`: `log_level` if set, otherwise Debug when `debug` or `verbose`
-is true, otherwise Information. The `--verbose` / `--debug` command-line options do not change it.
+The level is `log_level` if set, otherwise Debug when `debug` or `verbose` is true, otherwise
+Information. `--verbose` / `--debug` turn those on for one CLI run, so they have no effect when
+`log_level` is set. See [Configuration](Configuration) for where settings are read from.
 
 Read the event log for a quick view of failures:
 
@@ -32,14 +33,15 @@ New-EventLog -LogName Application -Source StartSet
 Every run — a service boot pass, a logon pass, a trigger pass, a CLI invocation — opens a session.
 
 ```text
-C:\ProgramData\ManagedState\logs\YYYY-MM-DD\HHMM\
+C:\ProgramData\ManagedState\logs\YYYY-MM-DD\HHMM-<runtype>\
 ├── startset.log     human-readable
 ├── session.json     session metadata and summary
 └── events.jsonl     structured event stream, one JSON object per line
 ```
 
-The session id is `YYYY-MM-DD-HHMM`. Two sessions in the same minute collide, and the second gets
-a `_2` suffix on the directory and the id, up to `_9`.
+The session id is `YYYY-MM-DD-HHMM-<runtype>`, and the directory is named to match (for example
+`0814-login`). Two sessions of the same run type in the same minute collide, and the second gets a
+`_2` suffix on the directory and the id, up to `_9`.
 
 The run type is recorded in `session.json` and is one of `boot`, `login`, `trigger`, or — from the
 CLI — the first argument you typed (so a `managedstatekeeper list` run has run type `list`).
@@ -49,7 +51,7 @@ CLI — the first argument you typed (so a `managedstatekeeper list` run has run
 ```text
 [2026-03-01 08:14:22] INFO  Found 3 scripts in C:\ProgramData\ManagedState\login-every
 [2026-03-01 08:14:24] INFO  [Map-DepartmentDrives] stdout | Mapped R: to \\fileserver\share
-[2026-03-01 08:14:24] WARN  Deferred Set-Wallpaper.ps1: could not reach the console user's session (no active console session). The script did NOT run.
+[2026-03-01 08:14:24] WARN  Deferred Set-Wallpaper.ps1: could not reach the target user's session (No interactive user session selected (session -1)). The script did NOT run.
 ```
 
 Payload stdout and stderr are folded into this log when `log_script_output` is true, prefixed
@@ -62,7 +64,7 @@ splitting the record in two only made it harder to read.
 
 ```json
 {
-  "session_id": "2026-03-01-0814",
+  "session_id": "2026-03-01-0814-login",
   "start_time": "2026-03-01T08:14:20.1234567-08:00",
   "end_time": "2026-03-01T08:14:31.7654321-08:00",
   "run_type": "login",
@@ -88,21 +90,23 @@ splitting the record in two only made it harder to read.
 
 `status` is `running` while the session is open, then `completed`, `completed_with_errors` or
 `failed`. Note the summary counts do **not** carry a deferred column — deferred payloads are
-visible in `events.jsonl` and `items.json`, and in the log warnings.
+visible in `items.json` and in the log warnings.
 
 ### `events.jsonl`
 
-One JSON object per line. Script executions look like this:
+One JSON object per line. Events are written only for payloads that StartSet tried to execute, and
+only when `log_script_output` is true. Skipped payloads, signature refusals and payloads left out by
+the login batch budget have no event; find them in `items.json`. Script executions look like this:
 
 ```json
-{"event_id":"2026-03-01-0814-638...","session_id":"2026-03-01-0814","timestamp":"2026-03-01T08:14:24.12","level":"INFO","event_type":"script_execution","script_name":"Map-DepartmentDrives.ps1","action":"LoginEvery","status":"completed","message":"Exit code 0","duration_ms":1834}
+{"event_id":"2026-03-01-0814-login-638...","session_id":"2026-03-01-0814-login","timestamp":"2026-03-01T08:14:24.12","level":"INFO","event_type":"script_execution","script_name":"Map-DepartmentDrives.ps1","action":"LoginEvery","status":"completed","message":"Exit code 0","duration_ms":1834}
 ```
 
 | Field | Values |
 |---|---|
 | `event_type` | `script_execution` |
 | `action` | the payload type |
-| `status` | `completed`, `failed`, `skipped`, `deferred` |
+| `status` | `completed`, `failed` (includes timeouts and unsupported types), `deferred` |
 | `level` | `ERROR` when failed, `INFO` when completed, otherwise `DEBUG` |
 | `duration_ms`, `error` | present when applicable |
 
@@ -135,7 +139,7 @@ reader serves both. The `type` field is `startset`.
     "item_type": "ps1",
     "current_status": "Installed",
     "latest_version": "",
-    "last_seen_in_session": "2026-03-01-0814",
+    "last_seen_in_session": "2026-03-01-0814-login",
     "last_attempt_time": "2026-03-01T16:14:22.0000000Z",
     "last_attempt_status": "Installed",
     "last_update": "2026-03-01T16:14:31.0000000Z",
@@ -155,11 +159,11 @@ Status mapping:
 | Success | `Installed` |
 | Skipped because the run-once ledger says it already ran | `Installed` |
 | Skipped for any other reason | `Pending` |
-| Deferred — user session unreachable | `Pending` |
-| Failed, timed out, unsupported type | `Error` |
+| Deferred — user session unreachable, or batch budget spent | `Pending` |
+| Failed, timed out, unsupported type, refused (signature) | `Error` |
 
 `action_performed` is `install` for `.msi`/`.msix` payloads and `execute` for everything else, and
-is **absent** for skipped and deferred payloads. `last_seen_in_session` is stamped only when the
+is **absent** for skipped, deferred and refused payloads. `last_seen_in_session` is stamped only when the
 run actually acted on the payload, so filtering on a non-empty value gives you what this run did.
 
 `failure_count` is derived by counting failed `script_execution` events across the last **50**
@@ -195,6 +199,7 @@ Latest session directory:
 
 ```powershell
 Get-ChildItem C:\ProgramData\ManagedState\logs -Directory |
+    Where-Object Name -match '^\d{4}-' |
     Sort-Object Name -Descending | Select-Object -First 1 |
     Get-ChildItem -Directory | Sort-Object Name -Descending | Select-Object -First 1
 ```
@@ -212,7 +217,7 @@ Get-Content C:\ProgramData\ManagedState\reports\items.json |
     ConvertFrom-Json | Where-Object current_status -ne 'Installed'
 ```
 
-Deferred payloads across recent sessions:
+Payloads deferred because the user session was unreachable, across recent sessions:
 
 ```powershell
 Get-Content C:\ProgramData\ManagedState\reports\events.json |

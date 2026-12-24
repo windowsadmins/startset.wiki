@@ -1,20 +1,23 @@
 # Architecture
 
-StartSet is two executables over five assemblies. The service and the CLI are thin hosts around
-one execution engine; everything either of them can do, the other can do.
+StartSet is three executables over six assemblies. The service and the CLI are thin hosts around
+one execution engine. The third executable, the Managed State Keeper GUI, starts runs through the
+service or the CLI and does not host the engine itself. User-context payloads can only be launched
+by the service, because only `LocalSystem` can obtain the signed-in user's token.
 
 ## Assemblies
 
 | Project | Namespace | Responsibility |
 |---|---|---|
 | `src/Core` | `StartSet.Core` | Path constants, `PayloadType` / `TriggerType` / `ExecutionStatus` enums, models |
-| `src/Infrastructure` | `StartSet.Infrastructure` | Preferences, logging and session logging, run-once tracking, checksums, permission validation, network monitor |
+| `src/Infrastructure` | `StartSet.Infrastructure` | Preferences, logging and session logging, run-once tracking, checksums, file trust and script signing, network monitor, GUI support |
 | `src/Engine` | `StartSet.Engine` | `ExecutionEngine`, the four payload processors, the user-session launcher |
 | `src/CLI` | `StartSet.CLI` | System.CommandLine surface → `managedstatekeeper.exe` |
 | `src/Service` | `StartSet.Service` | Generic Host with three background workers → `StartSetService.exe` |
+| `src/App` | `StartSet.App` | WinUI 3 GUI → `Managed State Keeper.exe` |
 
-Everything is `net10.0-windows`, published self-contained single-file for `win-x64` and
-`win-arm64`.
+Everything targets .NET 10 on Windows and is published self-contained for `win-x64` and
+`win-arm64`. The CLI and service are single files; the GUI is published as a folder.
 
 ## Components and flow
 
@@ -59,7 +62,8 @@ flowchart TD
 ## The service
 
 `StartSetService.exe` is a .NET Generic Host registered as the Windows service `StartSet`,
-running as `LocalSystem` with automatic start. It hosts three `BackgroundService` workers,
+running as `LocalSystem` with automatic start. Before it reads anything it locks down
+`C:\ProgramData\ManagedState` (see [Payload Directories](Payload-Directories)). It hosts three `BackgroundService` workers,
 registered in this order: `TriggerWatcherWorker`, `LogonEventWorker`, `BootWorker`.
 
 ### BootWorker
@@ -96,23 +100,41 @@ Accounts filtered out before anything runs: `SYSTEM`, `LOCAL SERVICE`, `NETWORK 
 accounts). The `DWM-n` / `UMFD-n` pattern is a regex rather than a fixed list because the number is
 the session id and grows without bound on a machine that accumulates sessions.
 
-On a qualifying logon the worker waits `login_delay` seconds, then runs, in order:
+A 4624 event is not enough on its own, because scheduled tasks, services, `runas` and elevation
+prompts write interactive-type logons too. The worker ignores a logon that is in session 0, whose
+logon session has already ended, or whose account is not the user signed in to that desktop
+session, and it runs the login payloads only once per desktop sign-in.
 
-1. `login-once` and `login-every`, with the event's `TargetUserName`
+For a qualifying sign-in the worker reloads settings, waits for Explorer to be running in that
+session (up to `shell_ready_timeout`, then `shell_settle_delay`), waits `login_delay` seconds, and
+then runs, in order:
+
+1. `login-once` and `login-every`, with the event's `TargetUserName`, in the session that signed in
 2. `login-privileged-every` — always, no trigger file needed
-3. `login-privileged-once` — only if `.startset.login-privileged` exists, which is then deleted
+3. `login-privileged-once` — only if `.startset.login-privileged` exists, which is then deleted.
+   While the service is running, the trigger watcher normally handles that file as soon as it is
+   created
+
+A sign-in that happened before the watcher started is never delivered as an event. If no logon event
+arrives within `logon_catch_up_grace` seconds of start-up and a user is signed in at the console,
+the worker runs the login payloads for that user. This means `Restart-Service StartSet` also re-runs
+`login-every` and `login-privileged-every` for the signed-in console user.
 
 If the Security log cannot be read the worker logs
-`Insufficient permissions to monitor Security event log` and login payloads are simply never
-triggered automatically.
+`Insufficient permissions to monitor Security event log` and logon events never trigger login
+payloads.
 
 ### TriggerWatcherWorker
 
-Ensures the directory tree exists, then watches `C:\ProgramData\ManagedState` with a
-`FileSystemWatcher` filtered to `.startset.*` on `FileName` and `CreationTime` notifications.
-On creation it waits 100 ms for the write to settle, maps the filename to payload types, runs
-them, then deletes the trigger file. Existing trigger files are processed once at start-up, so a
-trigger dropped while the service was stopped is not lost.
+Ensures the directory tree exists, then watches `C:\ProgramData\ManagedState` and
+`C:\ProgramData\ManagedState\triggers` with a `FileSystemWatcher` filtered to `.startset.*` on
+`FileName` and `CreationTime` notifications. On creation it waits 100 ms for the write to settle,
+maps the filename to payload types, reloads settings, runs them, then deletes the trigger file.
+Existing trigger files are processed once at start-up, so a trigger dropped while the service was
+stopped is not lost.
+
+Standard users can create files in `triggers\` only. Triggers that run payloads as SYSTEM are
+honoured only in the data root; one placed in `triggers\` is deleted and logged.
 
 ## The execution engine
 
@@ -123,7 +145,8 @@ Its order is:
    case-insensitively, return immediately with no results. Nothing runs, for any payload type in
    this call.
 2. **Ensure directories.** Create any missing payload, share, log and report directories.
-3. **Network wait.** If requested (or `wait_for_network` is true), poll every 2 s up to
+3. **Network wait.** If the caller asks for it, or leaves it unspecified and `wait_for_network` is
+   true, poll every 2 s up to
    `network_timeout`. A network is "available" when a non-loopback, non-tunnel interface is Up and
    has an IPv4 default gateway; if that check says no, a WMI query over
    `Win32_NetworkAdapterConfiguration WHERE IPEnabled = TRUE` looking for a `DefaultIPGateway` is
@@ -134,12 +157,17 @@ Its order is:
    - Compute each file's SHA256.
    - If `checksum_validation`, validate against `share\checksums.yaml`; mismatch marks the payload
      skipped.
-   - If the type requires elevation, run the ownership check; failure marks the payload skipped.
+   - Check that only Administrators and SYSTEM can write the file and its folders; failure marks
+     the payload skipped. This applies to every payload type, user-context ones included.
+   - If policy sets `ManifestSigningKey`, verify the script's signature; failure refuses it.
    - For run-once types, consult the ledger unless the filename is in `overrides`.
-   - Execute the not-skipped payloads sequentially, each with a `script_timeout` deadline.
+   - Execute the remaining payloads sequentially. `boot-*`, `login-window`, `login-privileged-*`
+     and `on-demand-privileged` payloads each get `script_timeout`. `login-once`, `login-every` and
+     `on-demand` payloads each get `login_script_timeout`, and each of those directories has a
+     `login_batch_budget`; payloads left when it is spent are deferred.
    - Record successful run-once executions; delete `boot-once` payloads after success.
    - Record each outcome into the session's `items.json` set.
-5. **Summarise.** Log succeeded / failed / skipped / deferred counts, and log a second explicit
+5. **Summarise.** Log succeeded / failed / skipped / deferred / refused counts, and log a second explicit
    warning if anything was deferred.
 
 `parallel_execution` is read and warned about but not honoured.
@@ -164,15 +192,16 @@ Windows PowerShell 5.1 semantics.
 
 The working directory for a payload is the payload directory itself.
 
-Every processor redirects stdout and stderr and enforces the timeout by killing the entire process
-tree on expiry, producing `ExecutionStatus.Timeout`. MSI exit codes `0` and `3010` are success;
+Every processor redirects stdout and stderr and enforces the timeout, producing
+`ExecutionStatus.Timeout`. In the service context the entire process tree is killed on expiry. In a
+user session only the process StartSet started is terminated, so its child processes survive. MSI exit codes `0` and `3010` are success;
 other codes are mapped to a human-readable message (`1603 Fatal error during installation`,
 `1618 Another installation is already in progress`, and so on).
 
 ## User-context dispatch
 
 Before running its own child process, each of the PowerShell, Batch and Executable processors
-calls `UserContextExecution.TryRunAsConsoleUser`. That helper returns `null` for payload types
+calls `UserContextExecution.TryRunAsUser`. That helper returns `null` for payload types
 that belong in SYSTEM context, letting the processor proceed; for `login-once`, `login-every` and
 `on-demand` it takes over completely and its result is final. There is deliberately no path that
 runs a user-context payload as SYSTEM. See [Windows Session Model](Windows-Session-Model).
@@ -186,9 +215,10 @@ runs in the invoking context.
 |---|---|
 | `Success` | Ran, exit code 0 (or MSI 0/3010) |
 | `Failed` | Ran, non-zero exit, or an exception was thrown |
-| `Skipped` | Run-once already satisfied, checksum mismatch, or permission validation failed |
-| `Deferred` | User-context payload that could not be started in the console session — **it did not run** |
-| `Timeout` | Killed after `script_timeout` |
+| `Skipped` | Run-once already satisfied, checksum mismatch, or the file or a folder above it is writable by a non-administrator |
+| `Deferred` | User-context payload that could not be started in the target user's session, or that the login batch budget left out — **it did not run** |
+| `Timeout` | Killed after `script_timeout` or `login_script_timeout` |
+| `SignatureRejected` | Refused: script signing is required and the signature did not verify |
 | `NotFound`, `ChecksumMismatch`, `PermissionDenied`, `NetworkTimeout` | Defined in the enum; the engine currently reports these conditions as `Skipped` with a reason |
 | `UnsupportedType` | No processor for the extension |
 
@@ -199,8 +229,8 @@ runs in the invoking context.
 | `share\runonce-system.json` | run-once tracker (system context) | JSON, snake_case |
 | `share\runonce-<user>.json` | run-once tracker (user context) | JSON, snake_case |
 | `share\checksums.yaml` | checksum service | YAML |
-| `Config.yaml` | preferences service | YAML |
-| `logs\<date>\<HHmm>\` | session logger | text + JSON + JSONL |
+| `Config.yaml` | not written by StartSet; legacy, read only | YAML |
+| `logs\<date>\<HHmm>-<runtype>\` | session logger | text + JSON + JSONL |
 | `reports\` | session logger | JSON + text |
 
 A run-once ledger entry looks like this:

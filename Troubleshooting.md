@@ -6,8 +6,8 @@
 |---|---|
 | What happened in the most recent run? | `C:\ProgramData\ManagedState\reports\run.log` |
 | What is the state of every payload? | `C:\ProgramData\ManagedState\reports\items.json` |
-| What happened in a specific run? | `C:\ProgramData\ManagedState\logs\<date>\<HHmm>\startset.log` |
-| Structured events for a run | `...\<HHmm>\events.jsonl` |
+| What happened in a specific run? | `C:\ProgramData\ManagedState\logs\<date>\<HHmm>-<runtype>\startset.log` |
+| Structured events for a run | `...\<HHmm>-<runtype>\events.jsonl` |
 | Warnings and errors, machine-wide | Application event log, source `StartSet` |
 | Why did an MSI payload fail? | `C:\ProgramData\ManagedState\logs\installs\<name>_<timestamp>.log` |
 
@@ -17,8 +17,9 @@ Get-Content C:\ProgramData\ManagedState\reports\items.json | ConvertFrom-Json |
     Format-Table item_name, current_status, last_error
 ```
 
-Raise verbosity by setting `log_level: debug` in `Config.yaml` and restarting the service. The
-`--verbose` and `--debug` command-line switches do **not** change the level.
+Raise the service's verbosity by setting `log_level` to `debug` (see [Configuration](Configuration))
+and restarting the service. For a single CLI run, add `--verbose` or `--debug`; they apply unless
+`log_level` is set.
 
 ## Symptoms
 
@@ -56,7 +57,7 @@ stops, check the Application event log for the fatal exception; the service logs
 **Fix:** move genuinely per-user work to `login-once`, or make it idempotent and use
 `login-privileged-every`. See [Coming From Outset](Coming-From-Outset).
 
-### Login payloads never fire on sign-in, but `managedstatekeeper login` works
+### Login payloads never fire on sign-in, but a `.startset.login` trigger works
 
 **Cause:** the Security event log is not being watched. The worker logs
 `Insufficient permissions to monitor Security event log. Login scripts will not be triggered
@@ -105,40 +106,41 @@ script rather than a package.
 
 ### Payloads are marked `Deferred` / `Pending`
 
-**Cause:** the console user's session could not be reached. The log line names the reason —
-`no active console session` or a `WTSQueryUserToken failed` message.
+**Cause:** the target user's session could not be reached. The log line reads
+`could not reach the target user's session (...)` and names the reason. Payloads left out by
+`login_batch_budget` are also `Deferred`, with a message saying the budget was already spent.
 
 Common reasons:
 
 | Reason | Explanation |
 |---|---|
-| `no active console session` | Nobody is signed in at the console, or the run was driven from a remote/non-interactive context |
-| `WTSQueryUserToken failed …` | The token did not exist yet, or the caller is not `LocalSystem` |
-| `… still unavailable after 60s` | The full token wait elapsed with no token |
-| `… not waiting again; an earlier payload in this run already waited 60s` | A previous payload in the same run exhausted the wait |
+| `No interactive user session selected (session N)` | Nobody is attached to the console, or there is no usable session |
+| `WTSQueryUserToken failed for session N: ...` | The token did not exist yet, or the caller is not `LocalSystem` |
+| `... (still unavailable after 60s, K attempts)` | The full token wait elapsed with no token |
+| `... (not waiting again for this session)` | An earlier payload already waited 60 seconds for this session |
 
-**Fix:** the condition is usually transient — the next sign-in retries. If it is persistent,
-confirm the service runs as `LocalSystem`, confirm a user really is signed in at the console
-(not only over RDP to a different session), and do not test user-context payloads from a remote
-shell.
+**Fix:** the condition is often transient — the next sign-in retries. If it is persistent, confirm the
+service runs as `LocalSystem` and the user really is signed in. Do not run user-context payloads with
+the CLI: unless it runs as `LocalSystem`, it defers them. Use a `.startset.login` or
+`.startset.ondemand` trigger instead.
 
-### `Permission validation failed`
+### `Payloads must be writable only by Administrators and SYSTEM`
 
-**Cause:** a payload in an elevated directory is not owned by SYSTEM, the built-in Administrator,
-`Administrators`, or a service SID.
-
-```powershell
-Get-Acl 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1' | Select-Object Owner
-```
-
-**Fix:**
+**Cause:** the payload, or a folder between it and `C:\ProgramData\ManagedState`, grants write access
+to another account, or is a link. This applies to every payload directory.
 
 ```powershell
-icacls 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1' /setowner "SYSTEM"
+icacls 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1'
 ```
 
-This is a security control, not a bug: it is what stops a standard user with write access to the
-directory from obtaining SYSTEM execution.
+**Fix:** remove the extra write grant named in the log. For a file that has its own entries, reset it
+to inherit from the locked folder:
+
+```powershell
+icacls 'C:\ProgramData\ManagedState\boot-every\Configure-Firewall.ps1' /reset
+```
+
+Restarting the service re-applies the folder permissions. This is a security control, not a bug.
 
 ### `Checksum validation failed`
 
@@ -151,7 +153,8 @@ directory from obtaining SYSTEM execution.
 managedstatekeeper checksum "C:\ProgramData\ManagedState\login-every\Map-DepartmentDrives.ps1" --record
 ```
 
-Remember the checksum entry is keyed by full path — a moved payload silently stops being covered.
+Always record with the full path: the entry is keyed by the path as typed, and a moved payload silently
+stops being covered.
 
 ### Boot payloads never run because the network never arrived
 
@@ -176,34 +179,35 @@ Note that "network available" means a non-loopback, non-tunnel interface that is
 
 **Causes:**
 
-1. **The service was not restarted.** Preferences are loaded once at start-up; the file watcher is
-   not enabled in the service host.
-2. **The key is misspelled.** Unknown keys are ignored silently.
+1. **Something outranks it.** Policy, then machine settings in `HKLM`, override `Config.yaml`.
+2. **`Config.yaml` is writable by a non-administrator**, so it is ignored.
+3. **The key is misspelled.** Unknown keys are ignored silently.
+4. **It needs a restart.** Login and trigger runs reload settings, but boot behaviour and the log
+   level do not change until the service restarts.
 
-**Fix:**
+**Fix:** check the effective value in the Prefs tab of Managed State Keeper, then if needed:
 
 ```powershell
 Restart-Service StartSet
 ```
 
-Then confirm `Loaded preferences from C:\ProgramData\ManagedState\Config.yaml` in the session log,
-and that the behaviour actually changed.
-
 ### A payload hangs and the whole run stalls
 
 **Cause:** the payload is waiting on something — a prompt, a UI, a lock. Execution is sequential,
-so one hung payload blocks everything after it until `script_timeout` (default one hour) expires
-and the process tree is killed.
+so one hung payload blocks everything after it until its timeout expires: `script_timeout` (default
+one hour) for service-context payloads, `login_script_timeout` (default 120 seconds) for
+user-context ones. In the service context the process tree is killed; in a user session only the top
+process is, so its children survive.
 
-**Fix:** lower `script_timeout`, and make payloads non-interactive. PowerShell payloads are already
+**Fix:** lower the relevant timeout, and make payloads non-interactive. PowerShell payloads are already
 launched with `-NonInteractive -NoProfile`; batch payloads and executables are not protected in the
 same way. A hung `msiexec` is usually another installation holding the Windows Installer mutex —
 check for exit code `1618` in `logs\installs\`.
 
 ### The CLI exits 0 even though something clearly went wrong
 
-**Cause:** only `ExecutionStatus.Failed` — a payload that ran and returned non-zero — raises the
-exit code. A timeout, a deferral, a skipped permission or checksum check, and an unsupported
+**Cause:** only a payload that failed (ran and returned non-zero) or was refused (signature) raises
+the exit code. A timeout, a deferral, a skipped file-permission or checksum check, and an unsupported
 extension all leave it at 0.
 
 **Fix:** do not gate automation on the exit code alone. Read `reports\items.json` and check for

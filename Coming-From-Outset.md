@@ -40,13 +40,14 @@ user" and "as SYSTEM" has to be explicit — see below.
 | outset concept | StartSet equivalent | Notes |
 |---|---|---|
 | LaunchDaemon fires boot / on-demand | The `StartSet` Windows service, running as `LocalSystem` | Boot payloads run at **service start**, so restarting the service re-runs `boot-every` |
-| LaunchAgent runs login payloads inside the user session | `LogonEventWorker` watches Security event 4624 and impersonates the console user | There is no per-user agent; everything is driven from session 0 |
-| Trigger files under a temp path | `.startset.ondemand`, `.startset.ondemand-privileged`, `.startset.login-privileged`, `.startset.cleanup` at `C:\ProgramData\ManagedState` | Created by anyone with write access; the service deletes them after processing |
-| `com.github.outset` preferences plist | `C:\ProgramData\ManagedState\Config.yaml` | YAML, snake_case keys, no defaults/MDM channel |
+| LaunchAgent runs login payloads inside the user session | `LogonEventWorker` watches Security event 4624 and launches them as the user who signed in | There is no per-user agent; everything is driven from session 0 |
+| Trigger files under a temp path | `.startset.ondemand`, `.startset.login`, `.startset.ondemand-privileged`, `.startset.login-privileged`, `.startset.cleanup` at `C:\ProgramData\ManagedState` | Standard users can create files only in `triggers\`, where only `.startset.ondemand` and `.startset.login` are honoured; the service deletes them after processing |
+| `com.github.outset` preferences plist | Policy or machine settings in `HKLM`; `Config.yaml` is legacy | ADMX template for Group Policy and Intune; see [Configuration](Configuration) |
+| `manifest_signing_key` | `ManifestSigningKey` policy, plus `sign`, `verify`, `generate-keypair` | See [Script signing](Configuration#script-signing) |
 | Per-user run-once plist | `share\runonce-<username>.json` | JSON, keyed by lowercased filename |
 | System run-once state | `share\runonce-system.json` | |
-| Ignored users | `ignored_users` in `Config.yaml`, plus `add-ignored-user` / `remove-ignored-user` / `list-ignored-users` | The repo states these match outset's `--add-ignored-user` / `--remove-ignored-user` |
-| Overrides — force a once payload to re-run | `overrides` in `Config.yaml`, plus `add-override` / `remove-override` / `list-overrides` | Matched on filename |
+| Ignored users | The `ignored_users` setting, plus `add-ignored-user` / `remove-ignored-user` / `list-ignored-users` | The repo states these match outset's `--add-ignored-user` / `--remove-ignored-user` |
+| Overrides — force a once payload to re-run | The `overrides` setting, plus `add-override` / `remove-override` / `list-overrides` | Matched on filename |
 | Checksum validation of payloads | `share\checksums.yaml` + `checksum_validation: true`, plus the `checksum` command | The repo states this matches outset's `--checksum` |
 | Wait for network before boot payloads | `wait_for_network` / `network_timeout` / `ignored_network_failure` | |
 | Shell scripts, `.py`, packages | `.ps1`, `.cmd`, `.bat`, `.exe`, `.msi`, `.msix` | No interpreter shebang mechanism; the extension picks the processor |
@@ -57,8 +58,8 @@ user" and "as SYSTEM" has to be explicit — see below.
 ### 1. Login payloads may not run at all — and StartSet says so
 
 On macOS, a LaunchAgent is already inside the user's session. On Windows, StartSet has to
-`CreateProcessAsUser` into the console session, and that can fail — most often because the login
-trigger fires before the user's token exists. StartSet waits up to 60 seconds for the token, and
+`CreateProcessAsUser` into the session that signed in (RDP included), and that can fail — for
+example because the user's token is not available yet. StartSet waits up to 60 seconds for the token, and
 if it still cannot get there, the payload is marked **Deferred**: not run, not failed, not a
 success. There is deliberately no SYSTEM fallback.
 
@@ -106,12 +107,12 @@ implemented**; setting it logs a warning and changes nothing.
 Discovery is top level only. A payload nested one folder deep never runs and nothing reports it
 missing. This is the single most common delivery failure — see [Package Delivery](Package-Delivery).
 
-### 8. Elevated payloads are ownership-checked
+### 8. Payloads must be writable only by administrators
 
-Files in `boot-*`, `login-window`, `login-privileged-*` and `on-demand-privileged` must be owned by
-SYSTEM, the built-in Administrator, `Administrators`, or a service SID. Anything else is skipped
-with `Permission validation failed`. This is the Windows analogue of outset's insistence on
-root-owned, non-world-writable scripts, but it tests **ownership**, not the permission bits.
+In every payload directory, user-context ones included, the file and each folder up to the data root
+must be writable only by Administrators and SYSTEM, and must not be a link. Anything else is skipped
+with `Not run: ... Payloads must be writable only by Administrators and SYSTEM`. This is the Windows
+analogue of outset's insistence on root-owned, non-world-writable scripts.
 
 ### 9. Packages are payloads, but not user-context ones
 
@@ -133,7 +134,7 @@ ledger. No other payload type is deleted.
 ### 12. Logging is a session tree, not a single log file
 
 Outset writes to a log file and the unified log. StartSet writes a per-run directory under
-`logs\YYYY-MM-DD\HHMM\` containing `startset.log`, `session.json` and `events.jsonl`, plus
+`logs\YYYY-MM-DD\HHMM-<runtype>\` containing `startset.log`, `session.json` and `events.jsonl`, plus
 aggregated `reports\` for monitoring tools, plus Warning-and-above to the Windows Application event
 log under source `StartSet`. Retention is 30 days. See [Logging and Reporting](Logging-and-Reporting).
 
@@ -145,9 +146,10 @@ log under source `StartSet`. Retention is 30 days. See [Logging and Reporting](L
    `on-demand-privileged`)? You cannot have both in one payload.
 3. If it was `login-privileged-once`, decide whether you actually meant once-per-user, and move it
    to `login-once` if so.
-4. Drop it flat in the directory — no subfolders — with an ownership that passes the elevated check
-   if it is going in an elevated directory.
+4. Drop it flat in the directory — no subfolders — and leave it writable only by Administrators and
+   SYSTEM.
 5. Number the filename if order matters.
-6. Test with `managedstatekeeper process <type>` first, then through the service
-   (`Restart-Service StartSet`, or a trigger file, or a real sign-out and sign-in), then read
-   `reports\items.json` and confirm nothing is `Pending`.
+6. Test through the service (`Restart-Service StartSet`, or a trigger file, or a real sign-out and
+   sign-in), then read `reports\items.json` and confirm nothing is `Pending`.
+   `managedstatekeeper process <type>` works for service-context types; it defers user-context ones
+   unless run as `LocalSystem`.

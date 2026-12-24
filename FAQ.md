@@ -34,9 +34,10 @@ watched.
 
 ### Will payloads run over RDP?
 
-Yes — logon type 10 is watched. But user-context payloads are launched into the **active console
-session**, so on a machine with several sessions the payload goes to the console one. If nobody is
-at the console, a user-context payload is deferred rather than run in the wrong place.
+Yes — logon type 10 is watched, and user-context payloads run in the session that signed in,
+including a Remote Desktop session. On-demand runs, which have no sign-in to follow, use the
+physical console. If the user's session cannot be reached, the payload is deferred rather than run
+in the wrong place.
 
 ### My login script writes to `HKCU` and nothing happens. Why?
 
@@ -54,8 +55,8 @@ stages what it needs into a readable location such as
 
 ### What does `Deferred` mean, and should I alert on it?
 
-It means the payload did **not run** because the console user's session could not be reached — not
-that it failed. In `reports\items.json` it appears as `Pending`. Treat it as a state to watch
+It means the payload did **not run**, because the target user's session could not be reached or the
+login batch budget was already spent — not that it failed. In `reports\items.json` it appears as `Pending`. Treat it as a state to watch
 rather than an incident: the next sign-in retries. Alert on a payload that stays `Pending` across
 many sessions and many machines, not on a single occurrence.
 
@@ -91,10 +92,10 @@ No. Payloads are invoked with `-ExecutionPolicy Bypass`.
 
 ### Can a standard user drop a script into `boot-every` and get SYSTEM execution?
 
-No. Payloads in elevated directories must be **owned** by SYSTEM, the built-in Administrator,
-`Administrators`, or a service SID; anything else is skipped with `Permission validation failed`.
-That said, the check is on ownership rather than ACLs, so the ACLs on
-`C:\ProgramData\ManagedState` are still worth reviewing in a hostile environment.
+No. The data folder is writable only by Administrators and SYSTEM, and every payload, user-context
+ones included, is skipped unless only those accounts can write the file and each folder above it.
+The one place a standard user can create files is `triggers\`, which can only ask for `on-demand` or
+login payloads to run.
 
 ### Does StartSet download anything?
 
@@ -103,7 +104,7 @@ No. It has no repository, no update mechanism and no network client beyond a con
 
 ### How do I run something right now, without a reboot or a sign-out?
 
-For a specific payload type, from an elevated shell:
+For a service-context payload type, from an elevated shell:
 
 ```powershell
 managedstatekeeper process boot-every
@@ -124,7 +125,8 @@ Restart-Service StartSet
 ### Does restarting the service re-run `boot-every`?
 
 Yes. `BootWorker` runs at service start, not at OS boot specifically. That is the supported way to
-test boot payloads — and something to remember before restarting the service on a live machine.
+test boot payloads — and something to remember before restarting the service on a live machine. It
+also re-runs the login payloads for a user already signed in at the console.
 
 ### Can payloads run in parallel?
 
@@ -137,31 +139,28 @@ Prefix filenames. `10-`, `20-`, `90-` is the usual convention.
 
 ### Where are the logs, and how long are they kept?
 
-Per-run directories under `C:\ProgramData\ManagedState\logs\YYYY-MM-DD\HHMM\`, plus aggregated
+Per-run directories under `C:\ProgramData\ManagedState\logs\YYYY-MM-DD\HHMM-<runtype>\`, plus aggregated
 `reports\`, plus Warning-and-above in the Windows Application event log under source `StartSet`.
 Retention is 30 days. Anything a payload writes loose into the `logs` directory is also aged out at
 30 days, so put payload output elsewhere. See [Logging and Reporting](Logging-and-Reporting).
 
-### Why does `--verbose` not make anything more verbose?
-
-It is registered as a global option but no handler reads it — the log level comes from
-`Config.yaml`. Set `log_level: debug` and restart the service.
-
 ### Why did my `Config.yaml` change do nothing?
 
-Either the service was not restarted (preferences load once at start-up) or the key is misspelled
-(unknown keys are ignored silently). Watch for `ignored_network_failure`, which has the `-ed`.
+A policy or machine setting in `HKLM` outranks it, the file is writable by a non-administrator and
+is being ignored, or the key is misspelled (unknown keys are ignored silently; watch for
+`ignored_network_failure`, which has the `-ed`). Boot behaviour and the log level also need a service
+restart. See [Configuration](Configuration).
 
 ### Can I trust the exit code?
 
-Only partly. A non-zero exit means a payload ran and returned non-zero. Timeouts, deferrals,
-skipped permission and checksum checks, and unsupported extensions all leave the exit code at 0.
+Only partly. A non-zero exit means a payload ran and returned non-zero, or was refused for its
+signature. Timeouts, deferrals, skipped file-permission and checksum checks, and unsupported extensions all leave the exit code at 0.
 Read `reports\items.json` for the real picture.
 
 ### Are the GitHub releases signed?
 
 No. The release workflow builds unsigned binaries and publishes `startset-x64.zip` and
-`startset-arm64.zip` only. Sign them with your own certificate before fleet deployment — the
+`startset-arm64.zip` only, each holding the CLI, the service and Managed State Keeper. Sign them with your own certificate before fleet deployment — the
 release notes include the `signtool` commands, and so does [Installation](Installation).
 
 ### Does uninstalling remove my payloads and run-once state?
@@ -174,4 +173,4 @@ reinstall does not re-run every once payload. Delete it explicitly for a clean s
 Nothing prevents it — the manifests declare Windows 10/11 compatibility and the code uses no
 client-only APIs — but Server is not exercised by the repository's CI or tests. Session 0
 constraints are, if anything, more pronounced in a server or container context, and user-context
-payloads need a console session that may never exist there.
+payloads need a signed-in desktop session that may never exist there.

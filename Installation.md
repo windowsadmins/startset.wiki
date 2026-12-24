@@ -6,7 +6,7 @@
 |---|---|
 | Operating system | Windows 10 / Windows 11 (`supportedOS` GUID `{8e0f7a12-…}` in both app manifests) |
 | Architectures | x64 and ARM64 (`win-x64`, `win-arm64` runtime identifiers) |
-| .NET runtime | None required at run time — both executables are published self-contained, single-file, ReadyToRun |
+| .NET runtime | None required at run time — everything is published self-contained |
 | Privileges | Installation and service registration require elevation; the service runs as `LocalSystem` |
 
 Nothing in the repo declares a minimum Windows build beyond the Windows 10/11 compatibility GUID.
@@ -19,22 +19,24 @@ administrators — see [Windows Session Model](Windows-Session-Model).
 |---|---|
 | `C:\Program Files\StartSet\managedstatekeeper.exe` | CLI and execution engine |
 | `C:\Program Files\StartSet\StartSetService.exe` | Windows service host (`StartSet`) |
+| `C:\Program Files\StartSet\Managed State Keeper.exe` | GUI, with the rest of its publish folder beside it |
 
-The install directory is added to the machine `PATH` by the packaged install scripts and by the
-MSI's `Environment` element, so `managedstatekeeper` is callable by name in new shells.
+The packaged install scripts add the install directory to the machine `PATH`, so
+`managedstatekeeper` is callable by name in new shells. They also create a Start Menu shortcut for
+Managed State Keeper and a `startset.exe` link to `managedstatekeeper.exe`.
 
-`C:\ProgramData\ManagedState` and all payload directories are created by the installer scripts,
-by the MSI's `CreateFolder` components, and again by the service and CLI at run time
-(`ExecutionEngine.EnsureDirectories`). A missing directory is not an error.
+The install scripts create `C:\ProgramData\ManagedState` and its folders, and the service and CLI
+create any that are missing at run time. The installer and the service make the folder writable only
+by Administrators and SYSTEM (see [Payload Directories](Payload-Directories)).
 
 ## Install methods
 
 ### GitHub release zip
 
-Every tagged release publishes `startset-x64.zip` and `startset-arm64.zip` containing the two
-executables, **unsigned**. This is the only artifact the public release workflow uploads.
+Every tagged release publishes `startset-x64.zip` and `startset-arm64.zip` containing the CLI, the
+service and the whole Managed State Keeper folder, **unsigned**. This is the only artifact the public release workflow uploads.
 
-Extract to the install directory:
+Extract everything to the install directory:
 
 ```powershell
 Expand-Archive .\startset-x64.zip -DestinationPath 'C:\Program Files\StartSet' -Force
@@ -55,43 +57,22 @@ recognised source:
 New-EventLog -LogName Application -Source StartSet
 ```
 
-### MSI
+### Packages (`.msi`, `.nupkg`, `.pkg`, `.intunewin`)
 
-`build\msi\Package.wxs` is a WiX v6 package definition (`WixToolset.Sdk/6.0.0`). It installs
-per-machine into `ProgramFiles64Folder\StartSet`, creates every payload directory, adds the
-install directory to the system `PATH`, installs the `StartSet` service as `LocalSystem` with
-`Start="auto"`, and starts it on install / stops and removes it on uninstall. `MajorUpgrade` is
-configured with `Schedule="afterInstallValidate"`, so upgrades replace in place.
+`build.ps1` builds every package with `cimipkg` from one staged project: the CLI, service and Managed
+State Keeper, plus `scripts\preinstall.ps1` and `scripts\postinstall.ps1`. `.msi`, `.nupkg` and
+`.pkg` are built by default and `-IntuneWin` adds the `.intunewin`, which wraps the MSI. Packages are
+named `StartSet-<version>-<arch>.<ext>`.
 
-The upgrade code is stable across versions:
+`preinstall.ps1` stops a running service. `postinstall.ps1` creates the directories and locks them
+down, sets `PATH`, adds the shortcut and the `startset.exe` link, deletes any existing `StartSet`
+service, recreates it as automatic-start, and starts it.
 
-```text
-7E4F8A2D-3B5C-4D6E-9F1A-2C8D4E5F6A7B
-```
-
-Install silently:
+Install an MSI silently:
 
 ```powershell
 msiexec.exe /i StartSet-<version>-x64.msi /qn /l*v "$env:TEMP\startset_install.log"
 ```
-
-Note that `build.ps1`'s MSI path does not invoke the `.wixproj` — it stages a payload/scripts/
-`build-info.yaml` tree and hands it to `cimipkg.exe`. See [Development](Development).
-
-### NuGet package
-
-`build\nupkg\StartSet.nuspec.template` produces `StartSet-x64` / `StartSet-arm64` packages
-carrying the executables under `tools\`. These are consumed by package managers that install from
-a NuGet feed; the nuspec itself performs no service registration, so pair it with the post-install
-steps above.
-
-### Managed package (.pkg / .intunewin)
-
-`build.ps1` can also emit a `cimipkg` `.pkg` (payload + `preinstall.ps1` / `postinstall.ps1` +
-`build-info.yaml`) and, when `IntuneWinAppUtil.exe` is on `PATH`, a `.intunewin` wrapper for
-Intune deployment. The packaged `postinstall.ps1` is what creates the directories, sets `PATH`,
-deletes any existing `StartSet` service, recreates it as automatic-start, and starts it;
-`preinstall.ps1` stops a running service first.
 
 ### Build from source
 
@@ -149,7 +130,7 @@ Exercise the engine end to end without a reboot or logon:
 managedstatekeeper process boot-every
 ```
 
-A session directory should appear under `C:\ProgramData\ManagedState\logs\<today>\<HHmm>\`.
+A session directory should appear under `C:\ProgramData\ManagedState\logs\<today>\<HHmm>-process\`.
 
 ## Uninstall
 
