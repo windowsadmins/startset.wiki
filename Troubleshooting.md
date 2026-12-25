@@ -51,11 +51,11 @@ stops, check the Application event log for the fatal exception; the service logs
 
 ### A login payload runs once for a user and then never again
 
-**Cause:** it is `login-privileged-once`, which is tracked in `runonce-system.json` — once per
-**machine**, not per user.
+**Cause:** that is what a `*-once` payload does. On releases up to v2026.11.19.1459,
+`login-privileged-once` is also once per **machine**, so a second user never gets it.
 
-**Fix:** move genuinely per-user work to `login-once`, or make it idempotent and use
-`login-privileged-every`. See [Coming From Outset](Coming-From-Outset).
+**Fix:** for work that must repeat, use `login-every` or `login-privileged-every`. See
+[Coming From Outset](Coming-From-Outset).
 
 ### Login payloads never fire on sign-in, but a `.startset.login` trigger works
 
@@ -265,8 +265,11 @@ was never recorded and will run again.
 
 Force every `*-once` payload to run again for one user:
 
+Per-user ledgers are named for the SID, `runonce-<SID>.json` and `runonce-privileged-<SID>.json`.
+Remove those, and any an earlier release wrote under the short name:
+
 ```powershell
-Remove-Item 'C:\ProgramData\ManagedState\share\runonce-jsmith.json'
+Remove-Item 'C:\ProgramData\ManagedState\share\runonce-<SID>.json'
 ```
 
 Force system-context `*-once` payloads to run again:
@@ -278,8 +281,10 @@ Remove-Item 'C:\ProgramData\ManagedState\share\runonce-system.json'
 Clear one payload for one user without touching the rest:
 
 ```powershell
-managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user jsmith
+managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user <SID>
 ```
+
+See [CLI Reference](CLI-Reference#overrides) for which name `--user` takes.
 
 Clear stale trigger files:
 

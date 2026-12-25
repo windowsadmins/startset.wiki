@@ -12,7 +12,7 @@ one becomes a payload; there is no manifest, no registration and no ordering fil
 | `login-window` | `LoginWindow` | Service account (`LocalSystem`) | yes | no | no |
 | `login-once` | `LoginOnce` | Signed-in user | no | yes, per user | no |
 | `login-every` | `LoginEvery` | Signed-in user | no | no | no |
-| `login-privileged-once` | `LoginPrivilegedOnce` | Service account (`LocalSystem`) | yes | yes, **per machine** | no |
+| `login-privileged-once` | `LoginPrivilegedOnce` | Service account (`LocalSystem`) | yes | yes, per user | no |
 | `login-privileged-every` | `LoginPrivilegedEvery` | Service account (`LocalSystem`) | yes | no | no |
 | `on-demand` | `OnDemand` | Signed-in user | no | no | no |
 | `on-demand-privileged` | `OnDemandPrivileged` | Service account (`LocalSystem`) | yes | no | no |
@@ -22,11 +22,9 @@ one becomes a payload; there is no manifest, no registration and no ordering fil
 `LocalSystem` context in session 0 (or, when you invoke the CLI by hand, in whatever context you
 invoked it from).
 
-The per-machine tracking of `login-privileged-once` is a deliberate consequence of how the
-tracker is selected: the engine uses a per-user ledger only for payload types flagged as user
-context (`login-once`, `login-every`, `on-demand`). `login-privileged-once` is not one of them, so
-it is recorded in `runonce-system.json` and fires **once per machine**, not once per user. This
-differs from outset — see [Coming From Outset](Coming-From-Outset).
+`login-privileged-once` runs as SYSTEM and is recorded per user, so it runs at each user's first
+sign-in. Releases up to v2026.11.19.1459 record it once for the machine and run it only when
+`.startset.login-privileged` exists.
 
 ## Supporting directories and files
 
@@ -34,7 +32,8 @@ differs from outset — see [Coming From Outset](Coming-From-Outset).
 |---|---|
 | `share\` | Run-once ledgers, `checksums.yaml`, and a general-purpose shared data directory |
 | `share\runonce-system.json` | Run-once ledger for system-context once payloads |
-| `share\runonce-<username>.json` | Run-once ledger for one user's `login-once` payloads |
+| `share\runonce-<SID>.json` | Run-once ledger for one user's `login-once` payloads |
+| `share\runonce-privileged-<SID>.json` | Run-once ledger for one user's `login-privileged-once` payloads |
 | `share\checksums.yaml` | Recorded SHA256 checksums, used when `checksum_validation` is on |
 | `Config.yaml` | Legacy configuration, read only — see [Configuration](Configuration) |
 | `triggers\` | Trigger files; the only folder standard users can create files in |
@@ -146,5 +145,6 @@ New-Item -ItemType File 'C:\ProgramData\ManagedState\.startset.ondemand' -Force
 Existing trigger files are also processed once when the service starts, so one dropped while the
 service was stopped is not lost.
 
-`login-privileged-every` runs at **every** logon with no trigger file needed. Only the `-once`
-half is gated by `.startset.login-privileged`.
+Both privileged login directories run at sign-in with no trigger file needed. With nobody signed in
+at the console, the `.startset.login-privileged` trigger leaves the `-once` payloads for the next
+sign-in.

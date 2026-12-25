@@ -86,8 +86,8 @@ managedstatekeeper login-window
 ### `login-privileged`
 
 Runs `login-privileged-once` then `login-privileged-every`. Takes `--user` / `-u` as `login`
-does. Note that the run-once ledger for `login-privileged-once` is the system ledger regardless of
-the username passed — see [Payload Directories](Payload-Directories).
+does. `login-privileged-once` is recorded for that user — see
+[Payload Directories](Payload-Directories). Releases up to v2026.11.19.1459 record it once for the machine.
 
 ```powershell
 managedstatekeeper login-privileged
@@ -169,7 +169,7 @@ Deletes a file from a payload directory by name.
 |---|---|---|
 | `<script>` | — | Filename to remove (required) |
 | `--type` | `-t` | Payload type token (**required**) |
-| `--clear-runonce` | — | Also clear the run-once entry, from **both** the system ledger and the current user's ledger |
+| `--clear-runonce` | — | Also clear the run-once entry, from **both** the system ledger and the current user's ledgers |
 
 A missing file prints `Script not found` and still exits 0. `--clear-runonce` only does anything
 for run-once payload types.
@@ -190,7 +190,7 @@ Lists payloads, grouped by payload type.
 
 `--show-executed` computes each file's checksum and asks the ledger, so it reflects the same
 "edited scripts re-run" rule the engine uses: a changed script shows as not executed. For
-user-context types it consults the ledger of the **user running the command**.
+`login-once` and `login-privileged-once` it consults the ledger of the **user running the command**.
 
 JSON records carry `PayloadType`, `FileName`, `FilePath`, `Size` and, with `--show-executed`,
 `Executed`.
@@ -240,7 +240,7 @@ already run. The add and remove commands write `Overrides` to `HKLM\SOFTWARE\Sta
 | Option | Alias | Effect |
 |---|---|---|
 | `--clear-runonce` | `-c` | Also delete the run-once ledger entry for the script |
-| `--user` | `-u` | Which user's ledger `--clear-runonce` targets; omit for the system ledger |
+| `--user` | `-u` | Which ledger `--clear-runonce` targets, by the name in `runonce-<name>.json`; omit for the system ledger |
 
 ```powershell
 managedstatekeeper add-override Set-DefaultAppAssociations.ps1
@@ -249,6 +249,10 @@ managedstatekeeper add-override Set-DefaultAppAssociations.ps1
 ```powershell
 managedstatekeeper remove-override Set-DefaultAppAssociations.ps1 --clear-runonce --user jsmith
 ```
+
+`--user` opens exactly that one file. The service records per user by SID, so pass the SID (or
+`privileged-<SID>` for `login-privileged-once`). An entry an earlier release wrote under the short
+name still counts, so clear that one too.
 
 ## Checksums
 
@@ -313,8 +317,10 @@ An MSI payload returning `3010` (restart required) is treated as success.
 Re-run a login-once payload for one user without editing it:
 
 ```powershell
-managedstatekeeper remove-override Set-Wallpaper.ps1 --clear-runonce --user jsmith
+managedstatekeeper remove-override Set-Wallpaper.ps1 --clear-runonce --user <SID>
 ```
+
+On releases up to v2026.11.19.1459, or for an entry they wrote, pass the short name instead.
 
 Trigger on-demand payloads through the service rather than the CLI, so they run in the signed-in
 user's session. A standard user creates the same file name in `triggers\` instead:

@@ -62,9 +62,9 @@ many sessions and many machines, not on a single occurrence.
 
 ### Why did my `login-privileged-once` payload only run for the first user on the machine?
 
-Because it is tracked in `runonce-system.json`, not per user. StartSet uses a per-user ledger only
-for `login-once`, `login-every` and `on-demand`. If you need per-user semantics, use `login-once`.
-This is a real divergence from outset.
+Releases up to v2026.11.19.1459 track it in `runonce-system.json`, once for the machine, and run it only
+when `.startset.login-privileged` exists. Later code runs it at each user's first sign-in, and an
+entry already recorded for the machine still counts as done.
 
 ### How do I make a `*-once` payload run again?
 
@@ -72,8 +72,10 @@ Edit it. The ledger stores the payload's SHA256 and a content change re-arms it.
 it to `overrides` (runs every time, ledger untouched) or clear the ledger entry:
 
 ```powershell
-managedstatekeeper remove-override MyPayload.ps1 --clear-runonce --user jsmith
+managedstatekeeper remove-override MyPayload.ps1 --clear-runonce --user <SID>
 ```
+
+See [CLI Reference](CLI-Reference#overrides) for which name `--user` takes.
 
 ### What happens if a `*-once` payload fails?
 

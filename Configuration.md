@@ -90,7 +90,9 @@ Matched case-insensitively against the username passed into the engine — the `
 from the logon event, or the `--user` value, or `Environment.UserName` — and, for a logon event,
 also against the name the desktop session reports. A short-name entry such as `jsmith` also
 matches `jsmith@domain` or `DOMAIN\jsmith`, and a qualified entry matches the short name. A UPN
-entry never matches a different UPN. The check short-circuits the entire run for that user: nothing in
+entry never matches a different UPN. StartSet reads the UPN from what Windows holds on the machine;
+where it holds none, a UPN entry matches a short name only when that equals the part before the
+`@`. The check short-circuits the entire run for that user: nothing in
 `login-once`, `login-every` or the privileged login directories executes.
 
 `add-ignored-user` lowercases what you give it and stores the list in

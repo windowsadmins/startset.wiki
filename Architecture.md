@@ -110,10 +110,10 @@ session (up to `shell_ready_timeout`, then `shell_settle_delay`), waits `login_d
 then runs, in order:
 
 1. `login-once` and `login-every`, with the event's `TargetUserName`, in the session that signed in
-2. `login-privileged-every` — always, no trigger file needed
-3. `login-privileged-once` — only if `.startset.login-privileged` exists, which is then deleted.
-   While the service is running, the trigger watcher normally handles that file as soon as it is
-   created
+2. `login-privileged-once` and `login-privileged-every`, as SYSTEM — no trigger file needed
+
+Releases up to v2026.11.19.1459 run `login-privileged-every` here, and `login-privileged-once` only when
+`.startset.login-privileged` exists.
 
 A sign-in that happened before the watcher started is never delivered as an event. If no logon event
 arrives within `logon_catch_up_grace` seconds of start-up and a user is signed in at the console,
@@ -135,6 +135,9 @@ stopped is not lost.
 
 Standard users can create files in `triggers\` only. Triggers that run payloads as SYSTEM are
 honoured only in the data root; one placed in `triggers\` is deleted and logged.
+
+A triggered run records its once-per-user payloads against the user at the console. With nobody
+signed in there, `login-privileged-once` payloads wait for the next sign-in.
 
 ## The execution engine
 
@@ -228,7 +231,8 @@ runs in the invoking context.
 | Path | Written by | Format |
 |---|---|---|
 | `share\runonce-system.json` | run-once tracker (system context) | JSON, snake_case |
-| `share\runonce-<user>.json` | run-once tracker (user context) | JSON, snake_case |
+| `share\runonce-<SID>.json` | run-once tracker (`login-once`, per user) | JSON, snake_case |
+| `share\runonce-privileged-<SID>.json` | run-once tracker (`login-privileged-once`, per user) | JSON, snake_case |
 | `share\checksums.yaml` | checksum service | YAML |
 | `Config.yaml` | not written by StartSet; legacy, read only | YAML |
 | `logs\<date>\<HHmm>-<runtype>\` | session logger | text + JSON + JSONL |
@@ -258,3 +262,7 @@ A run-once ledger entry looks like this:
 The map key is the lowercased filename. `username` records the account of the **process that did
 the recording** — `SYSTEM` when the service ran the payload — not the user the payload was run
 for. The user identity is carried by which ledger file the entry is in.
+
+A per-user ledger is named for the account's SID, or for its short name when no SID can be read.
+Entries under the account's short name or UPN still count, as do `login-privileged-once` entries
+in `runonce-system.json`. Releases up to v2026.11.19.1459 name per-user ledgers for the short name.

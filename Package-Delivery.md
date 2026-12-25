@@ -171,7 +171,7 @@ managedstatekeeper add-override Map-DepartmentDrives.ps1
 Or clear the ledger entry:
 
 ```powershell
-managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user jsmith
+managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user <SID>
 ```
 
 ## Removing a payload

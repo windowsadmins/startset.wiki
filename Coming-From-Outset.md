@@ -44,7 +44,7 @@ user" and "as SYSTEM" has to be explicit — see below.
 | Trigger files under a temp path | `.startset.ondemand`, `.startset.login`, `.startset.ondemand-privileged`, `.startset.login-privileged`, `.startset.cleanup` at `C:\ProgramData\ManagedState` | Standard users can create files only in `triggers\`, where only `.startset.ondemand` and `.startset.login` are honoured; the service deletes them after processing |
 | `com.github.outset` preferences plist | Policy or machine settings in `HKLM`; `Config.yaml` is legacy | ADMX template for Group Policy and Intune; see [Configuration](Configuration) |
 | `manifest_signing_key` | `ManifestSigningKey` policy, plus `sign`, `verify`, `generate-keypair` | See [Script signing](Configuration#script-signing) |
-| Per-user run-once plist | `share\runonce-<username>.json` | JSON, keyed by lowercased filename |
+| Per-user run-once plist | `share\runonce-<SID>.json`, `share\runonce-privileged-<SID>.json` | JSON, keyed by lowercased filename |
 | System run-once state | `share\runonce-system.json` | |
 | Ignored users | The `ignored_users` setting, plus `add-ignored-user` / `remove-ignored-user` / `list-ignored-users` | The repo states these match outset's `--add-ignored-user` / `--remove-ignored-user` |
 | Overrides — force a once payload to re-run | The `overrides` setting, plus `add-override` / `remove-override` / `list-overrides` | Matched on filename |
@@ -66,16 +66,13 @@ success. There is deliberately no SYSTEM fallback.
 Outset has no equivalent status. If you build dashboards on StartSet output, treat `Deferred` /
 `Pending` as a real state, not as noise.
 
-### 2. `login-privileged-once` is once **per machine**, not per user
+### 2. `login-privileged-once` runs as SYSTEM but is once **per user**
 
-This is the sharpest difference and the easiest to get wrong. StartSet selects a per-user run-once
-ledger only for payload types it classifies as user context — `login-once`, `login-every`,
-`on-demand`. `login-privileged-once` is not one of them, so it records into
-`share\runonce-system.json` and fires **once on the machine**, not once per user.
+It runs at each user's first sign-in and is recorded in that user's own ledger,
+`share\runonce-privileged-<SID>.json`. It still runs in SYSTEM's context, not the user's.
 
-If you are porting an outset `login-privileged-once` payload that expects to run for each new user,
-either move the per-user part into `login-once` (which is genuinely per user) or make the payload
-idempotent and put it in `login-privileged-every`.
+Releases up to v2026.11.19.1459 record it once for the machine and run it only when
+`.startset.login-privileged` exists.
 
 ### 3. Privileged login payloads cannot touch the user's hive
 
@@ -144,12 +141,10 @@ log under source `StartSet`. Retention is 30 days. See [Logging and Reporting](L
 2. Decide the context deliberately: does this need the user's hive and desktop (`login-*`,
    `on-demand`), or machine scope and elevation (`login-privileged-*`, `boot-*`,
    `on-demand-privileged`)? You cannot have both in one payload.
-3. If it was `login-privileged-once`, decide whether you actually meant once-per-user, and move it
-   to `login-once` if so.
-4. Drop it flat in the directory — no subfolders — and leave it writable only by Administrators and
+3. Drop it flat in the directory — no subfolders — and leave it writable only by Administrators and
    SYSTEM.
-5. Number the filename if order matters.
-6. Test through the service (`Restart-Service StartSet`, or a trigger file, or a real sign-out and
+4. Number the filename if order matters.
+5. Test through the service (`Restart-Service StartSet`, or a trigger file, or a real sign-out and
    sign-in), then read `reports\items.json` and confirm nothing is `Pending`.
    `managedstatekeeper process <type>` works for service-context types; it defers user-context ones
    unless run as `LocalSystem`.
