@@ -44,7 +44,7 @@ registry keys above.
 | `checksum_validation` | bool | `false` | Validate payloads against `share\checksums.yaml` before running |
 | `allowed_extensions` | list | `.ps1 .cmd .bat .exe .msi .msix` | Which files in a payload directory count as payloads |
 | `script_timeout` | int (seconds) | `3600` | Per-payload timeout for service-context payloads; the process tree is killed on expiry |
-| `login_script_timeout` | int (seconds) | `120` | Per-payload timeout for `login-once`, `login-every` and `on-demand`; in a user session only the top process is terminated |
+| `login_script_timeout` | int (seconds) | `120` | Per-payload timeout for `login-once`, `login-every` and `on-demand`; the process tree is killed on expiry |
 | `login_batch_budget` | int (seconds) | `300` | Total time for one of those directories; payloads not started when it is spent are deferred |
 | `shell_ready_timeout` | int (seconds) | `180` | How long to wait for Explorer before running login payloads anyway |
 | `shell_settle_delay` | int (seconds) | `10` | How long Explorer must have been running before payloads start |
@@ -86,11 +86,11 @@ with `UnsupportedType`, so this list cannot be used to add support for new file 
 
 ### `ignored_users`
 
-Matched case-insensitively, as an exact string, against the username passed into the engine — the
-`TargetUserName` from the logon event, or the `--user` value, or `Environment.UserName`. Use the
-name as the logon event records it, without a domain prefix; for Entra ID accounts that is the UPN.
-The start-up catch-up uses the session's short user name instead, so list both forms for such an
-account. The check short-circuits the entire run for that user: nothing in
+Matched case-insensitively against the username passed into the engine — the `TargetUserName`
+from the logon event, or the `--user` value, or `Environment.UserName` — and, for a logon event,
+also against the name the desktop session reports. A short-name entry such as `jsmith` also
+matches `jsmith@domain` or `DOMAIN\jsmith`, and a qualified entry matches the short name. A UPN
+entry never matches a different UPN. The check short-circuits the entire run for that user: nothing in
 `login-once`, `login-every` or the privileged login directories executes.
 
 `add-ignored-user` lowercases what you give it and stores the list in

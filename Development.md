@@ -184,25 +184,27 @@ git tag v2026.03.01.1030
 git push origin v2026.03.01.1030
 ```
 
-The workflow, on `windows-latest` with `contents: write`:
+The workflow runs on `windows-latest` in two jobs. The build job has a read-only token:
 
 1. Checks out and sets up .NET 10
 2. Derives the version by stripping the leading `v` from the tag name
 3. Runs `.\build.ps1 -NoSign -Binaries -BuildVersion <version>` — **binaries only, unsigned**
 4. Checks that the CLI, service and GUI file versions match the tag and are not below the workflow's
    `MINIMUM_FILE_VERSION`
-5. Copies any `.msi`, `.nupkg`, `.pkg`, `.intunewin` or `.zip` from `release\` into `release-out\`
-6. Builds `startset-x64.zip` and `startset-arm64.zip`, each holding the CLI, the service and the whole
+5. Downloads a pinned `cimipkg` release from `cimian-pkg`, checks its SHA-256, and runs
+   `.\build.ps1 -NoSign -MsiOnly`, failing the run if either architecture's MSI is missing
+6. Copies any `.msi`, `.nupkg`, `.pkg`, `.intunewin` or `.zip` from `release\` into `release-out\`
+7. Builds `startset-x64.zip` and `startset-arm64.zip`, each holding the CLI, the service and the whole
    application publish folder of Managed State Keeper, failing the run if either executable, the GUI
    or its `resources.pri` is missing
-7. Writes release notes from the generated change list, strips the contributor attributions and the
-   "New Contributors" section, and wraps them with a build-info preamble and signing instructions
-8. Creates the GitHub release with `gh release create` and uploads everything in `release-out\`
 
-Because step 3 passes `-Binaries`, no MSI or NuGet package is produced in CI. **The published
-release contains only the two unsigned zips.** Signed MSIs are a downstream concern: consumers
-sign the binaries with their own certificate and repackage, per the instructions the workflow
-embeds in the release notes.
+The publish job, the only one with `contents: write`, then writes release notes from the generated
+change list, strips the contributor attributions and the "New Contributors" section, wraps them
+with a build-info preamble and signing instructions, and creates the GitHub release with
+`gh release create`.
+
+**The published release contains the two MSIs and the two zips, all unsigned.** Consumers sign
+them with their own certificate, per the instructions the workflow embeds in the release notes.
 
 The release body always states that artifacts are unsigned and links back to the workflow run and
 the commit that produced them.

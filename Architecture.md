@@ -142,7 +142,8 @@ honoured only in the data root; one placed in `triggers\` is deleted and logged.
 Its order is:
 
 1. **Ignored-user check.** If a username was supplied and matches `ignored_users`
-   case-insensitively, return immediately with no results. Nothing runs, for any payload type in
+   case-insensitively (by short name or UPN, see
+   [Configuration](Configuration#ignored_users)), return immediately with no results. Nothing runs, for any payload type in
    this call.
 2. **Ensure directories.** Create any missing payload, share, log and report directories.
 3. **Network wait.** If the caller asks for it, or leaves it unspecified and `wait_for_network` is
@@ -193,8 +194,8 @@ Windows PowerShell 5.1 semantics.
 The working directory for a payload is the payload directory itself.
 
 Every processor redirects stdout and stderr and enforces the timeout, producing
-`ExecutionStatus.Timeout`. In the service context the entire process tree is killed on expiry. In a
-user session only the process StartSet started is terminated, so its child processes survive. MSI exit codes `0` and `3010` are success;
+`ExecutionStatus.Timeout`. The entire process tree is killed on expiry, in the service context and
+in a user session alike. MSI exit codes `0` and `3010` are success;
 other codes are mapped to a human-readable message (`1603 Fatal error during installation`,
 `1618 Another installation is already in progress`, and so on).
 

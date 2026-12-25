@@ -17,7 +17,8 @@ than reporting a success it did not achieve. See [Windows Session Model](Windows
 
 ## Quick start
 
-Download `startset-x64.zip` from the [releases page](https://github.com/windowsadmins/startset/releases),
+Releases carry an MSI per architecture, `StartSet-<version>-<arch>.msi`, whose postinstall registers
+and starts the service. To install by hand instead, download `startset-x64.zip` from the [releases page](https://github.com/windowsadmins/startset/releases),
 extract the whole zip (CLI, service and Managed State Keeper) to `C:\Program Files\StartSet`, then register and start the service from
 an elevated prompt.
 

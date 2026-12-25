@@ -159,8 +159,8 @@ Read `reports\items.json` for the real picture.
 
 ### Are the GitHub releases signed?
 
-No. The release workflow builds unsigned binaries and publishes `startset-x64.zip` and
-`startset-arm64.zip` only, each holding the CLI, the service and Managed State Keeper. Sign them with your own certificate before fleet deployment — the
+No. The release workflow publishes unsigned MSIs, plus `startset-x64.zip` and
+`startset-arm64.zip`, each holding the CLI, the service and Managed State Keeper. Sign them with your own certificate before fleet deployment — the
 release notes include the `signtool` commands, and so does [Installation](Installation).
 
 ### Does uninstalling remove my payloads and run-once state?

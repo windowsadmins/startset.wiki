@@ -196,8 +196,8 @@ Restart-Service StartSet
 **Cause:** the payload is waiting on something — a prompt, a UI, a lock. Execution is sequential,
 so one hung payload blocks everything after it until its timeout expires: `script_timeout` (default
 one hour) for service-context payloads, `login_script_timeout` (default 120 seconds) for
-user-context ones. In the service context the process tree is killed; in a user session only the top
-process is, so its children survive.
+user-context ones. In both cases the whole process tree is killed, including programs the script
+started before it hung.
 
 **Fix:** lower the relevant timeout, and make payloads non-interactive. PowerShell payloads are already
 launched with `-NonInteractive -NoProfile`; batch payloads and executables are not protected in the

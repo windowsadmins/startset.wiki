@@ -31,12 +31,14 @@ by Administrators and SYSTEM (see [Payload Directories](Payload-Directories)).
 
 ## Install methods
 
-### GitHub release zip
+### GitHub releases
 
-Every tagged release publishes `startset-x64.zip` and `startset-arm64.zip` containing the CLI, the
-service and the whole Managed State Keeper folder, **unsigned**. This is the only artifact the public release workflow uploads.
+Every tagged release publishes `StartSet-<version>-x64.msi` and `StartSet-<version>-arm64.msi`,
+installed as described under [Packages](#packages-msi-nupkg-pkg-intunewin), and
+`startset-x64.zip` and `startset-arm64.zip` containing the CLI, the
+service and the whole Managed State Keeper folder, all **unsigned**.
 
-Extract everything to the install directory:
+To install from a zip, extract everything to the install directory:
 
 ```powershell
 Expand-Archive .\startset-x64.zip -DestinationPath 'C:\Program Files\StartSet' -Force
