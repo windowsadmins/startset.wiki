@@ -77,7 +77,8 @@ managedstatekeeper login --user jsmith
 
 ### `login-window`
 
-Runs `login-window` payloads. No options, no username, no network wait.
+Runs `login-window` payloads. No options, no username, no network wait. The service runs them itself
+when it starts with nobody signed in at the console and after a console sign-out.
 
 ```powershell
 managedstatekeeper login-window
@@ -98,7 +99,11 @@ managedstatekeeper login-privileged
 Runs `on-demand` payloads. Like `login`, this can launch them only when it runs as `LocalSystem`;
 otherwise they are deferred. To run them in your own session, create a `.startset.ondemand` trigger
 file or use the Run tab in Managed State Keeper. `--privileged` runs in the calling context, so it
-needs an elevated shell.
+needs an elevated shell. With nobody signed in at the console it runs nothing and exits 1, as does
+`process on-demand-privileged`; releases up to v2026.11.19.1459 run the payloads anyway. The `ignored_users`
+list does not apply to on-demand runs.
+
+On-demand files are deleted once they have run, pass or fail.
 
 | Option | Alias | Effect |
 |---|---|---|
@@ -188,8 +193,10 @@ Lists payloads, grouped by payload type.
 | `--show-executed` | `-e` | Add an `Executed` column for run-once types |
 | `--json` | `-j` | Emit JSON instead of a table |
 
-`--show-executed` computes each file's checksum and asks the ledger, so it reflects the same
-"edited scripts re-run" rule the engine uses: a changed script shows as not executed. For
+`--show-executed` asks the ledger by filename, so an edited `login-once` or `login-privileged-once`
+script still shows as executed, and a pending override is not reflected. Only `boot-once` compares
+checksums, against entries an earlier release recorded. Releases up to v2026.11.19.1459 show any changed script
+as not executed. For
 `login-once` and `login-privileged-once` it consults the ledger of the **user running the command**.
 
 JSON records carry `PayloadType`, `FileName`, `FilePath`, `Size` and, with `--show-executed`,
@@ -225,13 +232,12 @@ managedstatekeeper remove-ignored-user kioskuser
 
 ## Overrides
 
-Manage the `overrides` list — payloads that re-run even when the run-once ledger says they have
-already run. The add and remove commands write `Overrides` to `HKLM\SOFTWARE\StartSet\Settings`
+Manage the `overrides` list — recorded payloads that are to run once more. The add and remove commands write `Overrides` to `HKLM\SOFTWARE\StartSet\Settings`
 (elevated shell required) and cannot change a value set by policy.
 
 | Command | Arguments / options | Notes |
 |---|---|---|
-| `add-override` | one or more script paths or filenames | Reduced to the lowercased filename before storing |
+| `add-override` | one or more script paths or filenames | Stored as the lowercased filename and the time added, keeping a `login-privileged-once\` prefix. Adding again runs it once more |
 | `remove-override` | one or more script paths or filenames | See options below |
 | `list-overrides` | — | Prints the list sorted |
 
@@ -240,7 +246,7 @@ already run. The add and remove commands write `Overrides` to `HKLM\SOFTWARE\Sta
 | Option | Alias | Effect |
 |---|---|---|
 | `--clear-runonce` | `-c` | Also delete the run-once ledger entry for the script |
-| `--user` | `-u` | Which ledger `--clear-runonce` targets, by the name in `runonce-<name>.json`; omit for the system ledger |
+| `--user` | `-u` | The account, by name or SID, whose `login-once` and `login-privileged-once` entries `--clear-runonce` clears; omit for the system ledger |
 
 ```powershell
 managedstatekeeper add-override Set-DefaultAppAssociations.ps1
@@ -250,9 +256,19 @@ managedstatekeeper add-override Set-DefaultAppAssociations.ps1
 managedstatekeeper remove-override Set-DefaultAppAssociations.ps1 --clear-runonce --user jsmith
 ```
 
-`--user` opens exactly that one file. The service records per user by SID, so pass the SID (or
-`privileged-<SID>` for `login-privileged-once`). An entry an earlier release wrote under the short
-name still counts, so clear that one too.
+A plain filename means `login-once` (or `boot-once`). To override a privileged payload, give its
+folder:
+
+```powershell
+managedstatekeeper add-override login-privileged-once\Set-Power.ps1
+```
+
+With `--user`, a plain filename clears both of that account's once entries, and a
+`login-privileged-once\` name clears only the privileged one. An account that cannot be found gets a
+warning, and only records kept under that name are cleared.
+
+Releases up to v2026.11.19.1459 run an overridden payload every time, and `--user` takes only the name in
+`runonce-<name>.json`.
 
 ## Checksums
 
@@ -317,10 +333,10 @@ An MSI payload returning `3010` (restart required) is treated as success.
 Re-run a login-once payload for one user without editing it:
 
 ```powershell
-managedstatekeeper remove-override Set-Wallpaper.ps1 --clear-runonce --user <SID>
+managedstatekeeper remove-override Set-Wallpaper.ps1 --clear-runonce --user jsmith
 ```
 
-On releases up to v2026.11.19.1459, or for an entry they wrote, pass the short name instead.
+On releases up to v2026.11.19.1459, pass the short name.
 
 Trigger on-demand payloads through the service rather than the CLI, so they run in the signed-in
 user's session. A standard user creates the same file name in `triggers\` instead:

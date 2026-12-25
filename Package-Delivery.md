@@ -16,7 +16,7 @@ payload up, and documents the packaging convention this repository itself uses.
 | The extension is in `allowed_extensions` | `.ps1 .cmd .bat .exe .msi .msix` by default; anything else is ignored silently |
 | Only Administrators and SYSTEM can write the file and the folders above it, and none of them is a link | Checked for every payload type; otherwise the payload is skipped with `Not run: ...` |
 | The filename sorts where you want it to run | Case-insensitive alphabetical within the directory |
-| The filename is stable | The run-once ledger keys on the lowercased filename; renaming a `*-once` payload makes it run again |
+| The filename is stable | The run-once ledger keys on the lowercased filename; renaming a `login-once` or `login-privileged-once` payload makes it run again |
 
 The first two are where deliveries go wrong. A package that lays down
 `login-every\MyTool\Configure.ps1` produces a payload directory that looks populated and a
@@ -158,11 +158,17 @@ Nothing is deleted.
 
 For `*-every` payloads, just replace the file.
 
-For `*-once` payloads, the run-once ledger keys on the lowercased filename and records the SHA256.
-Replacing the file with different content is enough to make it run again — the checksum no longer
-matches and the ledger reports it as not executed. Keeping the same filename with the same content
-will not re-run it, and a delivery that "succeeded" will produce no StartSet activity at all. If
-you need a byte-identical payload to run again, use an override:
+For `login-once` and `login-privileged-once` payloads, the run-once ledger keys on the lowercased
+filename. Replacing the file with different content does not run it again for users who have run
+it, and a delivery that "succeeded" will produce no StartSet activity at all. Releases up to
+v2026.11.19.1459 do run changed content again.
+
+For `boot-once`, `on-demand` and `on-demand-privileged`, the file is deleted once it has run, so
+delivering it again runs it again (releases up to v2026.11.19.1459 keep on-demand files and skip an unchanged
+`boot-once` file they have recorded).
+
+To run a recorded payload once more, rename it or use an override (on those releases an override
+runs it every time):
 
 ```powershell
 managedstatekeeper add-override Map-DepartmentDrives.ps1
@@ -171,15 +177,15 @@ managedstatekeeper add-override Map-DepartmentDrives.ps1
 Or clear the ledger entry:
 
 ```powershell
-managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user <SID>
+managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user jsmith
 ```
 
 ## Removing a payload
+
+On releases up to v2026.11.19.1459, pass the short name to `--user`.
 
 Deleting the file stops it running. It does **not** remove the run-once ledger entry, so
 re-delivering the same filename later will find it already recorded. Use
 `managedstatekeeper remove <name> --type <type> --clear-runonce` to do both.
 
-`boot-once` payloads delete themselves from disk after a successful run, so a redelivery of the
-same filename with the same content will be blocked by the ledger rather than by the file's
-presence.
+`boot-once` and on-demand payloads delete themselves once they have run.

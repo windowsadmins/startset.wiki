@@ -25,7 +25,7 @@ Everything targets .NET 10 on Windows and is published self-contained for `win-x
 flowchart TD
     subgraph svc["StartSetService.exe — LocalSystem, session 0"]
         BW["BootWorker<br/>runs once at service start"]
-        LW["LogonEventWorker<br/>Security 4624, types 2/10/11"]
+        LW["LogonEventWorker<br/>Security 4624, types 2/10/11, and 4647"]
         TW["TriggerWatcherWorker<br/>FileSystemWatcher .startset.*"]
     end
 
@@ -69,8 +69,9 @@ registered in this order: `TriggerWatcherWorker`, `LogonEventWorker`, `BootWorke
 ### BootWorker
 
 Runs once when the service starts, then completes — it does not loop. It waits one second, runs
-`boot-once` and `boot-every` (honouring `wait_for_network`), then runs `login-window`, then
-closes its session log.
+`boot-once` and `boot-every` (honouring `wait_for_network`), then runs `login-window` if nobody was
+signed in at the console when it started, then closes its session log. Releases up to v2026.11.19.1459
+run `login-window` at every start.
 
 Because it fires at *service start* rather than at OS boot specifically, restarting the service
 re-runs `boot-every`. This is the supported way to test a boot payload:
@@ -115,6 +116,10 @@ then runs, in order:
 Releases up to v2026.11.19.1459 run `login-privileged-every` here, and `login-privileged-once` only when
 `.startset.login-privileged` exists.
 
+The worker also watches event 4647, a user-initiated sign-out. Once the console reaches the sign-in
+screen it runs `login-window`, unless a shutdown or restart is under way. Releases up to
+v2026.11.19.1459 do not.
+
 A sign-in that happened before the watcher started is never delivered as an event. If no logon event
 arrives within `logon_catch_up_grace` seconds of start-up and a user is signed in at the console,
 the worker runs the login payloads for that user. This means `Restart-Service StartSet` also re-runs
@@ -131,20 +136,22 @@ Ensures the directory tree exists, then watches `C:\ProgramData\ManagedState` an
 `FileName` and `CreationTime` notifications. On creation it waits 100 ms for the write to settle,
 maps the filename to payload types, reloads settings, runs them, then deletes the trigger file.
 Existing trigger files are processed once at start-up, so a trigger dropped while the service was
-stopped is not lost.
+stopped is not lost. With nobody signed in at the console, `.startset.ondemand-privileged` is left in
+place and its payloads run at the next sign-in (releases up to v2026.11.19.1459 run them at once).
 
 Standard users can create files in `triggers\` only. Triggers that run payloads as SYSTEM are
 honoured only in the data root; one placed in `triggers\` is deleted and logged.
 
 A triggered run records its once-per-user payloads against the user at the console. With nobody
-signed in there, `login-privileged-once` payloads wait for the next sign-in.
+signed in there, `login-privileged-once` payloads wait for the next sign-in. Triggered login runs skip a console user
+listed in `ignored_users`; on-demand runs do not check the list.
 
 ## The execution engine
 
 `ExecutionEngine.ExecuteAsync(payloadTypes, username, waitForNetwork)` is the single entry point.
 Its order is:
 
-1. **Ignored-user check.** If a username was supplied and matches `ignored_users`
+1. **Ignored-user check.** Unless only on-demand types were asked for, if a username was supplied and matches `ignored_users`
    case-insensitively (by short name or UPN, see
    [Configuration](Configuration#ignored_users)), return immediately with no results. Nothing runs, for any payload type in
    this call.
@@ -164,12 +171,14 @@ Its order is:
    - Check that only Administrators and SYSTEM can write the file and its folders; failure marks
      the payload skipped. This applies to every payload type, user-context ones included.
    - If policy sets `ManifestSigningKey`, verify the script's signature; failure refuses it.
-   - For run-once types, consult the ledger unless the filename is in `overrides`.
+   - For run-once types, consult the ledger; a pending override lets a recorded payload run once
+     more.
    - Execute the remaining payloads sequentially. `boot-*`, `login-window`, `login-privileged-*`
      and `on-demand-privileged` payloads each get `script_timeout`. `login-once`, `login-every` and
      `on-demand` payloads each get `login_script_timeout`, and each of those directories has a
      `login_batch_budget`; payloads left when it is spent are deferred.
-   - Record successful run-once executions; delete `boot-once` payloads after success.
+   - Record successful `login-once` and `login-privileged-once` runs; delete `boot-once` and
+     on-demand payloads once they have run, pass or fail.
    - Record each outcome into the session's `items.json` set.
 5. **Summarise.** Log succeeded / failed / skipped / deferred / refused counts, and log a second explicit
    warning if anything was deferred.

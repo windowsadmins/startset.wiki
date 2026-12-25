@@ -151,8 +151,8 @@ Remove-Item 'C:\Program Files\StartSet' -Recurse -Force
 ```
 
 Neither route removes `C:\ProgramData\ManagedState`. Payloads, `Config.yaml`, the run-once
-ledgers, logs and reports survive uninstall — deliberately, so a reinstall does not re-run every
-`*-once` payload. Remove it explicitly if you want a clean slate:
+ledgers, logs and reports survive uninstall — deliberately, so a reinstall does not re-run the
+recorded once payloads. Remove it explicitly if you want a clean slate:
 
 ```powershell
 Remove-Item 'C:\ProgramData\ManagedState' -Recurse -Force

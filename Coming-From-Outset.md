@@ -47,7 +47,7 @@ user" and "as SYSTEM" has to be explicit — see below.
 | Per-user run-once plist | `share\runonce-<SID>.json`, `share\runonce-privileged-<SID>.json` | JSON, keyed by lowercased filename |
 | System run-once state | `share\runonce-system.json` | |
 | Ignored users | The `ignored_users` setting, plus `add-ignored-user` / `remove-ignored-user` / `list-ignored-users` | The repo states these match outset's `--add-ignored-user` / `--remove-ignored-user` |
-| Overrides — force a once payload to re-run | The `overrides` setting, plus `add-override` / `remove-override` / `list-overrides` | Matched on filename |
+| Overrides — run a once payload once more | The `overrides` setting, plus `add-override` / `remove-override` / `list-overrides` | Matched on filename, with a `login-privileged-once\` prefix for that folder |
 | Checksum validation of payloads | `share\checksums.yaml` + `checksum_validation: true`, plus the `checksum` command | The repo states this matches outset's `--checksum` |
 | Wait for network before boot payloads | `wait_for_network` / `network_timeout` / `ignored_network_failure` | |
 | Shell scripts, `.py`, packages | `.ps1`, `.cmd`, `.bat`, `.exe`, `.msi`, `.msix` | No interpreter shebang mechanism; the extension picks the processor |
@@ -117,16 +117,15 @@ analogue of outset's insistence on root-owned, non-world-writable scripts.
 (`msiexec /i … /qn /norestart` and `Add-AppxPackage` respectively). Unlike scripts, they are never
 routed into the user's session — an `.msi` in `login-every` installs as SYSTEM.
 
-### 10. Editing a payload re-arms it
+### 10. Editing a payload does not re-run it
 
-The run-once ledger stores the payload's SHA256 and compares it every time. Changing a `*-once`
-script's contents makes it run again without any ledger surgery. Outset users used to deleting a
-plist entry can usually just edit the file.
+As in outset, a recorded `login-once` or `login-privileged-once` script stays recorded however its
+content changes. Rename it or add an override. Releases up to v2026.11.19.1459 run changed content again.
 
-### 11. `boot-once` payloads are deleted
+### 11. Some payloads are deleted once run
 
-After a successful run, a `boot-once` payload is deleted from disk as well as recorded in the
-ledger. No other payload type is deleted.
+`boot-once`, `on-demand` and `on-demand-privileged` files are deleted after they run, pass or fail.
+Releases up to v2026.11.19.1459 delete only `boot-once`, and only after success.
 
 ### 12. Logging is a session tree, not a single log file
 

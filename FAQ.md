@@ -68,19 +68,21 @@ entry already recorded for the machine still counts as done.
 
 ### How do I make a `*-once` payload run again?
 
-Edit it. The ledger stores the payload's SHA256 and a content change re-arms it. Failing that, add
-it to `overrides` (runs every time, ledger untouched) or clear the ledger entry:
+For `login-once` and `login-privileged-once`, rename it, add it to `overrides` (runs once more) or
+clear the ledger entry. Editing it is not enough. For `boot-once`, deliver the file again. Releases up
+to v2026.11.19.1459 re-run an edited payload, and run an overridden one every time.
 
 ```powershell
-managedstatekeeper remove-override MyPayload.ps1 --clear-runonce --user <SID>
+managedstatekeeper remove-override MyPayload.ps1 --clear-runonce --user jsmith
 ```
 
 See [CLI Reference](CLI-Reference#overrides) for which name `--user` takes.
 
 ### What happens if a `*-once` payload fails?
 
-Only a successful run is recorded, so it will be retried at the next matching trigger. A `boot-once`
-payload is deleted from disk only after success.
+A failed `login-once` or `login-privileged-once` payload is not recorded, so it is retried at the next
+matching trigger. A `boot-once` payload is deleted whether it passes or fails, so it is not retried
+(releases up to v2026.11.19.1459 keep and retry it).
 
 ### Which PowerShell runs my scripts?
 
@@ -168,7 +170,7 @@ release notes include the `signtool` commands, and so does [Installation](Instal
 ### Does uninstalling remove my payloads and run-once state?
 
 No. `C:\ProgramData\ManagedState` survives both the MSI uninstall and a manual removal, so a
-reinstall does not re-run every once payload. Delete it explicitly for a clean slate.
+reinstall does not re-run the recorded once payloads. Delete it explicitly for a clean slate.
 
 ### Does StartSet work on Windows Server or in a container?
 

@@ -54,7 +54,7 @@ registry keys above.
 | `login_delay` | int (seconds) | `0` | Pause after a logon event before running login payloads |
 | `log_script_output` | bool | `true` | Fold payload stdout/stderr into the session log |
 | `ignored_users` | list of strings | `[]` | Usernames whose login payloads are skipped entirely |
-| `overrides` | list of strings | `[]` | Filenames that re-run even if the run-once ledger says they ran |
+| `overrides` | list of strings | `[]` | Once payloads to run once more even though the ledger records them |
 
 ### `ignored_network_failure`
 
@@ -93,17 +93,21 @@ matches `jsmith@domain` or `DOMAIN\jsmith`, and a qualified entry matches the sh
 entry never matches a different UPN. StartSet reads the UPN from what Windows holds on the machine;
 where it holds none, a UPN entry matches a short name only when that equals the part before the
 `@`. The check short-circuits the entire run for that user: nothing in
-`login-once`, `login-every` or the privileged login directories executes.
+`login-once`, `login-every` or the privileged login directories executes, including in a run started
+by a login trigger file. On-demand runs do not check the list.
 
 `add-ignored-user` lowercases what you give it and stores the list in
 `HKLM\SOFTWARE\StartSet\Settings`.
 
 ### `overrides`
 
-Matched on **filename only**, case-insensitively — a full path in the list is reduced to its
-filename before comparison. An entry causes the payload to skip the run-once check and execute on
-every trigger; it does not clear the ledger. To do both, use
-`remove-override <name> --clear-runonce`.
+Matched on filename, case-insensitively. A plain name means `login-once` (or `boot-once`);
+`login-privileged-once\name.ps1` targets the privileged folder, and any other path is reduced to its
+filename. An entry runs a recorded payload once more; it does not clear the ledger. `add-override`
+stores the time with the name (`name.ps1|2026-03-01T08:00:00.000Z`), and the payload runs again only if
+its record is older than that. To remove the entry and the record together, use
+`remove-override <name> --clear-runonce`, with `--user` for a per-user record. Releases up to
+v2026.11.19.1459 run an overridden payload every time.
 
 ### `checksum_validation`
 

@@ -43,7 +43,7 @@ The session id is `YYYY-MM-DD-HHMM-<runtype>`, and the directory is named to mat
 `0814-login`). Two sessions of the same run type in the same minute collide, and the second gets a
 `_2` suffix on the directory and the id, up to `_9`.
 
-The run type is recorded in `session.json` and is one of `boot`, `login`, `trigger`, or — from the
+The run type is recorded in `session.json` and is one of `boot`, `login`, `login-window` (after a sign-out), `trigger`, or — from the
 CLI — the first argument you typed (so a `managedstatekeeper list` run has run type `list`).
 
 `startset.log` lines look like this:

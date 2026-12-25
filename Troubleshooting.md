@@ -47,7 +47,8 @@ stops, check the Application event log for the fatal exception; the service logs
    `managedstatekeeper list --type <type> --show-executed`.
 
 **Fix for 1 and 2:** move the file flat into the directory with a supported extension. **Fix for
-3:** edit the script (the checksum change re-arms it) or clear the ledger entry.
+3:** rename the script, add an override or clear the ledger entry. Releases up to v2026.11.19.1459
+also re-run an edited script.
 
 ### A login payload runs once for a user and then never again
 
@@ -272,7 +273,8 @@ Remove those, and any an earlier release wrote under the short name:
 Remove-Item 'C:\ProgramData\ManagedState\share\runonce-<SID>.json'
 ```
 
-Force system-context `*-once` payloads to run again:
+A `boot-once` payload runs again when the file is delivered again. To clear the machine ledger, which
+holds entries earlier releases recorded:
 
 ```powershell
 Remove-Item 'C:\ProgramData\ManagedState\share\runonce-system.json'
@@ -281,7 +283,7 @@ Remove-Item 'C:\ProgramData\ManagedState\share\runonce-system.json'
 Clear one payload for one user without touching the rest:
 
 ```powershell
-managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user <SID>
+managedstatekeeper remove-override Map-DepartmentDrives.ps1 --clear-runonce --user jsmith
 ```
 
 See [CLI Reference](CLI-Reference#overrides) for which name `--user` takes.

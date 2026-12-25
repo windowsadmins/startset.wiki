@@ -7,15 +7,15 @@ one becomes a payload; there is no manifest, no registration and no ordering fil
 
 | Directory | Payload type | Runs as | Elevated | Once | Deleted after run |
 |---|---|---|---|---|---|
-| `boot-once` | `BootOnce` | Service account (`LocalSystem`) | yes | yes | yes, on success |
+| `boot-once` | `BootOnce` | Service account (`LocalSystem`) | yes | yes | yes, pass or fail |
 | `boot-every` | `BootEvery` | Service account (`LocalSystem`) | yes | no | no |
 | `login-window` | `LoginWindow` | Service account (`LocalSystem`) | yes | no | no |
 | `login-once` | `LoginOnce` | Signed-in user | no | yes, per user | no |
 | `login-every` | `LoginEvery` | Signed-in user | no | no | no |
 | `login-privileged-once` | `LoginPrivilegedOnce` | Service account (`LocalSystem`) | yes | yes, per user | no |
 | `login-privileged-every` | `LoginPrivilegedEvery` | Service account (`LocalSystem`) | yes | no | no |
-| `on-demand` | `OnDemand` | Signed-in user | no | no | no |
-| `on-demand-privileged` | `OnDemandPrivileged` | Service account (`LocalSystem`) | yes | no | no |
+| `on-demand` | `OnDemand` | Signed-in user | no | no | yes, pass or fail |
+| `on-demand-privileged` | `OnDemandPrivileged` | Service account (`LocalSystem`) | yes | no | yes, pass or fail |
 
 "Runs as signed-in user" means StartSet launches the payload into that user's desktop session — see
 [Windows Session Model](Windows-Session-Model). Everything else runs in the service's own
@@ -25,6 +25,17 @@ invoked it from).
 `login-privileged-once` runs as SYSTEM and is recorded per user, so it runs at each user's first
 sign-in. Releases up to v2026.11.19.1459 record it once for the machine and run it only when
 `.startset.login-privileged` exists.
+
+`login-window` runs when the service starts with nobody signed in at the console, and again after a
+console sign-out, but not during a shutdown or restart.
+
+`on-demand` and `on-demand-privileged` files are deleted once they have run, so deliver a file again
+to run it again. A payload that never started, such as a deferred or skipped one, stays.
+`on-demand-privileged` runs only while someone is signed in at the console.
+
+Releases up to v2026.11.19.1459 run `login-window` at every service start and not after a sign-out, delete
+`boot-once` only after success, keep on-demand files, and run `on-demand-privileged` with nobody
+signed in.
 
 ## Supporting directories and files
 
@@ -80,17 +91,23 @@ Across directories, the order is fixed by the trigger — see [Architecture](Arc
 
 ## Run-once semantics
 
-For `boot-once`, `login-once` and `login-privileged-once`, the engine consults the ledger before
-running a payload, and records it afterwards:
+For `login-once` and `login-privileged-once`, the engine consults the ledger before running a
+payload, and records it afterwards:
 
-- The ledger key is the **lowercased filename**, not the full path. Moving a script between
-  payload directories does not make it run again.
-- Only a **successful** run is recorded, and `HasExecuted` returns the recorded `success` value —
-  so a payload that failed will be retried on the next trigger.
-- The recorded SHA256 is compared on every check. **Editing a script makes it run again**, which
-  is how you re-issue a once payload without touching the ledger.
-- A filename listed in `overrides` bypasses the check entirely and runs every time.
-- `boot-once` payloads are additionally **deleted from disk** after a successful run.
+- The ledger key is the **lowercased filename**, not the full path.
+- Only a **successful** run is recorded, so a payload that failed will be retried on the next
+  trigger.
+- A recorded payload stays recorded however its content changes. To run it again, rename it or add
+  an override.
+- An override runs a recorded payload **once more**. A plain filename means `login-once` (or
+  `boot-once`); write `login-privileged-once\name.ps1` for the privileged folder.
+
+`boot-once` payloads are not recorded: each is **deleted from disk** once it has run, pass or fail,
+and runs again if it is delivered again. An entry an earlier release recorded still holds for the
+same, unchanged file.
+
+Releases up to v2026.11.19.1459 record `boot-once` runs, re-run a once payload whose content has changed, and run
+an overridden one every time.
 
 `managedstatekeeper list --show-executed` shows the current state; `remove --clear-runonce` and
 `remove-override --clear-runonce` clear ledger entries. See [CLI Reference](CLI-Reference).
@@ -123,7 +140,8 @@ owned by an administrator to `quarantine\<timestamp>\` and logs it. Nothing is d
 
 Five sentinel files ask the running service to do something. The service watches the root of
 `C:\ProgramData\ManagedState` and its `triggers\` folder for `.startset.*`, acts on creation, then
-deletes the file. A standard user can create files only in `triggers\`, where only
+deletes the file. `.startset.ondemand-privileged` is kept while nobody is signed in at the console, and
+runs at the next sign-in. A standard user can create files only in `triggers\`, where only
 `.startset.ondemand` and `.startset.login` are honoured. The others run payloads as SYSTEM or change
 what the service does, so they are honoured only in the root; one in `triggers\` is deleted and
 logged.
